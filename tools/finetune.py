@@ -1,8 +1,6 @@
 # pylint: disable=too-many-lines
 """Finetune parameters for a benchmark to find best performance."""
 
-from ast import expr
-from ast import expr
 import sys
 import argparse
 import bisect
