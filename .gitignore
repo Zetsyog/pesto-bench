@@ -1,6 +1,16 @@
-pluto/
-pesto/
+# Fetched dependencies (scripts/fetch_deps.sh)
+/pluto/
+/pesto/
+/polybench/
+/NPDP_bench/
+
+# Benchmark outputs
+/results/
+/failure/
 pb_data/
+__tmp.out
+*.dump
+
 
 .vscode
 .direnv

@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Cleanup all fetched dependencies
-rm -rf "$POLYBENCH_DIR"
-rm -rf "$PESTO_DIR"
-rm -rf "$PLUTO_DIR"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+rm -rf "${ROOT_DIR}/polybench"
+rm -rf "${ROOT_DIR}/pesto"
+rm -rf "${ROOT_DIR}/pluto"
+rm -rf "${ROOT_DIR}/NPDP_bench"

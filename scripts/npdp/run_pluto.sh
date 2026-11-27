@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# Finetune Pluto tile sizes on NPDP benchmarks, with static and dynamic
+# OpenMP schedules.
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+FINETUNE_BIN="${ROOT_DIR}/tools/finetune.py"
 
 ALL_BENCHMARKS=(
     "counting"
@@ -15,22 +20,12 @@ ALL_BENCHMARKS=(
     "zuker"
 )
 
-FINETUNE_BIN="./tools/finetune.py"
-
-if [ -z "$NPDP_DIR" ]; then
-    echo "Please set NPDP_DIR environment variable to point to the NPDP directory."
+if [ -z "$NPDP_DIR" ] || [ ! -d "$NPDP_DIR" ]; then
+    echo "NPDP_DIR ('$NPDP_DIR') is not a valid directory. Run 'source sourceme' first."
     exit 1
 fi
-if [ ! -d "$NPDP_DIR" ]; then
-    echo "NPDP_DIR ($NPDP_DIR) is not a valid directory."
-    exit 1
-fi
-if [ -z "$PLUTO_BIN" ]; then
-    echo "Please set PLUTO_BIN environment variable to point to the Pluto binary."
-    exit 1
-fi
-if [ ! -x "$PLUTO_BIN" ]; then
-    echo "PLUTO_BIN ($PLUTO_BIN) is not a valid executable."
+if [ -z "$PLUTO_BIN" ] || [ ! -x "$PLUTO_BIN" ]; then
+    echo "PLUTO_BIN ('$PLUTO_BIN') is not a valid executable. Run 'source sourceme' first."
     exit 1
 fi
 if [ -z "$CC" ]; then
@@ -38,19 +33,23 @@ if [ -z "$CC" ]; then
     CC="gcc"
 fi
 if [ -z "$ENV_FILE" ]; then
-    echo "ENV_FILE is not set, defaulting to env/omp32.env"
-    ENV_FILE="./env/omp32.env"
+    ENV_FILE="${ROOT_DIR}/env/omp32.env"
+    echo "ENV_FILE is not set, defaulting to ${ENV_FILE}"
 fi
 
-LOG_DIR="./results/pluto_all/$(date +%Y-%m-%d)/"
+LOG_DIR="./results/npdp_pluto/$(date +%Y-%m-%d)/"
 
 mkdir -p "${LOG_DIR}"
 
-CFLAGS="-march=native -O3 -fopenmp"
+# -ffp-contract=off: required by NPDP_Bench so that original and transformed
+# results match (mcc, mea).
+CFLAGS="-march=native -O3 -fopenmp -ffp-contract=off"
 PLUTO_FLAGS="--tile --parallel --diamond-tile --nounroll --prevector"
 PLUTO_VEC_PRAGMA="#pragma GCC ivdep"
 
-EXTRA_FLAGS="-lm -DN=2000 -DMETRICS_TIME"
+# NPDP_RSEED is fixed so that the baseline and the variants dump the same results.
+EXTRA_FLAGS="-lm -DN=2000 -DNPDP_TIME -DNPDP_RSEED=42"
+DUMP_FLAGS="-DNPDP_DUMP"
 
 for benchmark in "${ALL_BENCHMARKS[@]}"; do
     orig_src="${NPDP_DIR}/${benchmark}/${benchmark}.c"
@@ -72,6 +71,7 @@ for benchmark in "${ALL_BENCHMARKS[@]}"; do
             --pluto-flags="${PLUTO_FLAGS}"
             --pluto-custom-vec-pragma="${PLUTO_VEC_PRAGMA}"
             --output-dump-baseline "${orig_src}"
+            --output-dump-flags="${DUMP_FLAGS}"
             --compiler-extra-flags="${EXTRA_FLAGS}"
             --env "$ENV_FILE"
             --force-omp-schedule "$schedule"

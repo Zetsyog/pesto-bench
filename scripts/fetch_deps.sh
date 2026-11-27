@@ -1,24 +1,30 @@
 #!/usr/bin/env bash
 
-# Initialize and start the application
+# Fetch and build all dependencies (Pesto, Pluto, PolyBench, NPDP_Bench)
+# into the repository root.
 
 ############################
 # Configuration
 ############################
-PESTO_DIR="$(pwd)/pesto"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+PESTO_DIR="${ROOT_DIR}/pesto"
 PESTO_BUILD_DIR="${PESTO_DIR}/build"
 PESTO_GIT="https://gitlab.inria.fr/crossett/pesto.git"
 PESTO_TAG="dev"
 
-PLUTO_DIR="$(pwd)/pluto"
+PLUTO_DIR="${ROOT_DIR}/pluto"
 PLUTO_VERSION=0.13.0
 PLUTO_URL="https://github.com/bondhugula/pluto/releases/download/${PLUTO_VERSION}/pluto-${PLUTO_VERSION}.tgz"
 
-NPDP_DIR="$(pwd)/NPDP_bench"
-NPDP_GIT="https://github.com/Zetsyog/NPDP_Bench.git"
-NPDP_TAG="f75ad9df988443c462a576f68ae887f42913c936"
+POLYBENCH_DIR="${ROOT_DIR}/polybench"
+POLYBENCH_VERSION="4.2.1-beta"
+POLYBENCH_URL="https://downloads.sourceforge.net/project/polybench/polybench-c-${POLYBENCH_VERSION}.tar.gz"
+POLYBENCH_SHA256="426519ee8443a5f2175de6a3e9328cda8917a5e33053d0e8f59855ab56d689a4"
 
-ROOT_DIR="$(pwd)"
+NPDP_DIR="${ROOT_DIR}/NPDP_bench"
+NPDP_GIT="https://github.com/Zetsyog/NPDP_Bench.git"
+NPDP_TAG="a381435f705cb859f41769553add5fb3fd63f0c8"
 
 ############################
 # Functions
@@ -31,17 +37,14 @@ function fetch_pesto() {
 			return
 		else
 			echo "Pesto directory exists but not built. Removing and re-fetching."
-			rm -rf pesto
+			rm -rf "${PESTO_DIR}"
 		fi
 	fi
-	git clone "$PESTO_GIT" pesto
-	cd "${PESTO_DIR}" || exit
-	git checkout "$PESTO_TAG"
-	cd ..
+	git clone "$PESTO_GIT" "${PESTO_DIR}" || exit 1
+	git -C "${PESTO_DIR}" checkout "$PESTO_TAG" || exit 1
 	(
-		cd "${PESTO_DIR}" || exit
-		mkdir build
-		cd build || exit
+		mkdir -p "${PESTO_BUILD_DIR}"
+		cd "${PESTO_BUILD_DIR}" || exit 1
 		cmake .. -DCMAKE_BUILD_TYPE=Release
 		cmake --build . -j
 	)
@@ -54,16 +57,18 @@ function fetch_pluto() {
 			return
 		else
 			echo "Pluto directory exists but not built. Removing and re-fetching."
-			rm -rf pluto
+			rm -rf "${PLUTO_DIR}"
 		fi
-		return
 	fi
-	wget -q "$PLUTO_URL" -O pluto.tar.gz
-	tar -xzf pluto.tar.gz
-	rm pluto.tar.gz
-	mv pluto-* "${PLUTO_DIR}"
 	(
-		cd "${PLUTO_DIR}" || exit
+		cd "${ROOT_DIR}" || exit 1
+		wget -q "$PLUTO_URL" -O pluto.tar.gz || exit 1
+		tar -xzf pluto.tar.gz
+		rm pluto.tar.gz
+		mv "pluto-${PLUTO_VERSION}" "${PLUTO_DIR}"
+	) || exit 1
+	(
+		cd "${PLUTO_DIR}" || exit 1
 		patch -p1 <"${ROOT_DIR}/patches/pluto-shebang-fix.patch"
 		patch -p1 <"${ROOT_DIR}/patches/pluto-inscop-cc-fix.patch"
 		./configure
@@ -71,14 +76,44 @@ function fetch_pluto() {
 	)
 }
 
-function fetch_npdp_bench() {
-	if [ -d "${NPDP_DIR}" ]; then
-		echo "NPDP_Bench already fetched. Skipping."
+function fetch_polybench() {
+	if [ -f "${POLYBENCH_DIR}/utilities/polybench.c" ]; then
+		echo "PolyBench already fetched. Skipping."
 		return
 	fi
-	git clone "$NPDP_GIT" NPDP_bench
-	cd "${NPDP_DIR}" || exit
-	git checkout "$NPDP_TAG"
+	rm -rf "${POLYBENCH_DIR}"
+	(
+		cd "${ROOT_DIR}" || exit 1
+		wget -q "$POLYBENCH_URL" -O polybench.tar.gz || exit 1
+		if ! echo "${POLYBENCH_SHA256}  polybench.tar.gz" | sha256sum -c --quiet; then
+			echo "PolyBench archive checksum mismatch."
+			rm -f polybench.tar.gz
+			exit 1
+		fi
+		tar -xzf polybench.tar.gz
+		rm polybench.tar.gz
+		mv "polybench-c-${POLYBENCH_VERSION}" "${POLYBENCH_DIR}"
+	) || exit 1
+	# Extra XL2..XL6 dataset sizes (EXTRALARGE x2..x6)
+	python3 "${ROOT_DIR}/scripts/polybench/add_xl_datasets.py" "${POLYBENCH_DIR}" || exit 1
+}
+
+function fetch_npdp_bench() {
+	if [ -d "${NPDP_DIR}" ]; then
+		if [ "$(git -C "${NPDP_DIR}" rev-parse HEAD 2>/dev/null)" == "${NPDP_TAG}" ]; then
+			echo "NPDP_Bench already at ${NPDP_TAG}. Skipping."
+			return
+		fi
+		echo "NPDP_Bench is not at ${NPDP_TAG}. Updating."
+		if ! git -C "${NPDP_DIR}" fetch origin || ! git -C "${NPDP_DIR}" checkout "$NPDP_TAG"; then
+			echo "Update failed. Re-cloning."
+			rm -rf "${NPDP_DIR}"
+		else
+			return
+		fi
+	fi
+	git clone "$NPDP_GIT" "${NPDP_DIR}" || exit 1
+	git -C "${NPDP_DIR}" checkout "$NPDP_TAG" || exit 1
 }
 
 echo "Fetching dependencies..."
@@ -88,7 +123,10 @@ echo "done."
 echo "Fetching pluto..."
 fetch_pluto
 echo "done."
+echo "Fetching PolyBench..."
+fetch_polybench
+echo "done."
 echo "Fetching NPDP_Bench..."
 fetch_npdp_bench
 echo "done."
-echo "Submodules fetched."
+echo "All dependencies fetched."

@@ -1,17 +1,28 @@
+# shellcheck shell=bash disable=SC2155
+# Source this file from the repository root: `source sourceme`
+# Exports the paths of the dependencies fetched by scripts/fetch_deps.sh.
+
 # polybench stuff
 if [ -d "polybench/" ]; then
     export POLYBENCH_DIR="$(realpath "polybench/")"
 else
-    echo "PolyBench directory does not exist. Please run ./fetch_deps.sh to download it."
+    echo "PolyBench directory does not exist. Please run scripts/fetch_deps.sh to download it."
+    return
+fi
+
+# NPDP stuff
+if [ -d "NPDP_bench/" ]; then
+    export NPDP_DIR="$(realpath "NPDP_bench/")"
+else
+    echo "NPDP_bench directory does not exist. Please run scripts/fetch_deps.sh to download it."
     return
 fi
 
 # pesto stuff
-
-if [ -x "pesto/build/pesto" ]; then
-    export PESTO_BIN="$(realpath "./pesto/build/pesto")"
+if [ -x "pesto/build/cli/pesto" ]; then
+    export PESTO_BIN="$(realpath "./pesto/build/cli/pesto")"
 else
-    echo "PESTO binary does not exist. Please run ./fetch_deps.sh to build it."
+    echo "PESTO binary does not exist. Please run scripts/fetch_deps.sh to build it."
     return
 fi
 
@@ -20,7 +31,7 @@ if [ -x "pluto/polycc" ]; then
     export PLUTO_BIN="$(realpath "./pluto/polycc")"
     export POLYCC="$PLUTO_BIN"
 else
-    echo "Pluto binary does not exist. Please run ./fetch_deps.sh to build it."
+    echo "Pluto binary does not exist. Please run scripts/fetch_deps.sh to build it."
     return
 fi
 
@@ -36,7 +47,9 @@ fi
 
 echo "Environment variables set:"
 echo "  POLYBENCH_DIR=$POLYBENCH_DIR"
+echo "  NPDP_DIR=$NPDP_DIR"
 echo "  PESTO_BIN=$PESTO_BIN"
 echo "  PLUTO_BIN=$PLUTO_BIN"
 echo "  POLYCC=$POLYCC"
-echo "You can now run scripts/gen_pesto.sh to generate PESTO-instrumented source files."
+echo "  CC=$CC"
+echo "You can now run scripts/polybench/gen_pesto.sh or scripts/npdp/gen_pesto.py to generate Pesto sources."
