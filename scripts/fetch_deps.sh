@@ -120,6 +120,9 @@ echo "Fetching dependencies..."
 echo "Fetching pesto..."
 fetch_pesto
 echo "done."
+echo "Syncing handtuned configs from Pesto tests..."
+"${ROOT_DIR}/scripts/sync_configs.sh" || exit 1
+echo "done."
 echo "Fetching pluto..."
 fetch_pluto
 echo "done."
