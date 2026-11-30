@@ -3,7 +3,7 @@
 # OpenMP schedules.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-FINETUNE_BIN="${ROOT_DIR}/tools/finetune.py"
+FINETUNE_BIN="${ROOT_DIR}/tools/finetune"
 
 ALL_BENCHMARKS=(
     "counting"

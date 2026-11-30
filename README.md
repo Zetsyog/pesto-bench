@@ -35,7 +35,8 @@ NPDP_Bench commit) are at the top of `scripts/fetch_deps.sh`.
 | `scripts/polybench/` | PolyBench scripts (generation, finetuning, studies) |
 | `scripts/npdp/` | NPDP_Bench scripts |
 | `scripts/load_env.sh` | `source scripts/load_env.sh env/<file>.env` exports an env file |
-| `tools/finetune.py` | compiles, runs and finetunes parameters of a benchmark ([doc](doc/Finetune.md)) |
+| `tools/finetune/` | compiles, runs and finetunes parameters of a benchmark ([doc](doc/Finetune.md)); `-o results.json` / `-o results.csv` write machine-readable results ([format](doc/Finetune.md#outputs)) |
+| `tests/` | tests of `tools/finetune/`: `python3 -m unittest discover -s tests -v` |
 | `tools/gen_plot.py` | parses finetune logs and plots the results |
 | `tools/gen_likwid.py` | adds LIKWID markers to a source file |
 | `configuration_files/polybench/`, `configuration_files/NPDP/` | Pesto configuration files |

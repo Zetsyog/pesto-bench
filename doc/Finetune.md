@@ -1,128 +1,414 @@
 # Finetune
 
-- **File**: [tools/finetune.py](tools/finetune.py)
+`tools/finetune/` searches the parameters (tile sizes, divisors, ...) that give the
+best performance for one benchmark compiled with Pesto or Pluto. It checks that the
+fastest configuration still computes the right result, and writes the results to a
+log and, optionally, to JSON/CSV files.
 
-This document explains how to use the `finetune.py` helper script to search and tune compilation / tiling parameters for Polybench-style benchmarks. It contains a usage section with examples, a complete list of supported CLI options, the parameter expression syntax, and an advanced section describing the implementation and internal components.
+The `scripts/polybench/run_*.sh` and `scripts/npdp/run_*.sh` scripts call it for every
+benchmark. This page describes the tool itself.
 
-## Usage
+- [Overview](#overview)
+- [Running it](#running-it)
+- [What the benchmark must do](#what-the-benchmark-must-do)
+- [Examples](#examples)
+- [Parameters](#parameters)
+- [How a configuration is built](#how-a-configuration-is-built)
+- [Measurement](#measurement)
+- [Correctness check](#correctness-check)
+- [Outputs](#outputs)
+- [Interrupting](#interrupting)
+- [Options reference](#options-reference)
+- [For maintainers](#for-maintainers)
 
-- **Synopsis**: `python tools/finetune.py [OPTIONS] PATH...`
-- **Purpose**: compile and run one benchmark consisting of one or several source files while sweeping or finetuning parameters (tile sizes, volumes, etc.) to find best-performing configurations.
+## Overview
 
-Examples:
+An experiment has four phases:
 
-- Find best tile sizes using exhaustive ranges:
+1. **Sweep**: every configuration (the Cartesian product of the `--param` values) is
+   built and run **once**. The `--top-n` fastest (default 20) are kept.
+2. **Re-measurement**: each kept configuration is run `--perf-nrun` times (default 5).
+   They are ranked by trimmed mean (see [Measurement](#measurement)).
+3. **Correctness check** (with `--output-dump-baseline`): the configurations are checked
+   in ranking order against a reference program, until one matches. That one is the
+   *best correct run*.
+4. **Outputs**: the log (always), and the `-o` JSON/CSV files.
 
-  `python tools/finetune.py --param T0 "[8,256,pow2]" sample/bench.c`
+## Running it
 
-- Run with Pluto transformations and custom flags:
+```bash
+python3 tools/finetune [OPTIONS] SOURCE...
+# or, with tools/ on the module path:
+PYTHONPATH=tools python3 -m finetune [OPTIONS] SOURCE...
+```
 
-  `python tools/finetune.py --pluto /usr/local/bin/pluto --pluto-flags --tile --pluto-flags --parallel --param T0 "[16,512,16]" bench.c`
+`SOURCE...` are the C files compiled together into the benchmark binary, for example
+`polybench.c gemm.pesto.c`.
 
-- Compare optimized outputs against a baseline implementation (dump arrays with `-DPOLYBENCH_DUMP_ARRAYS`):
+## What the benchmark must do
 
-  `python tools/finetune.py --output-dump-baseline baseline.c --param T0 "[16,256,16]" bench_variant.c`
+- **Parameters** reach the program as macros: every configuration is compiled with
+  `-DNAME=value` for each `--param NAME ...`.
+- **Time**: the program prints its kernel time on **stdout**, as **exactly one line
+  holding only a number** (e.g. `printf("%0.6f\n", t)`). Other stdout lines are allowed if
+  they aren't bare numbers. No such line, or several, is an error
+  (`no time output` / `ambiguous time output`).
+- **Exit code** 0 on success. Anything else marks the run as failed.
+- **Output dump** (only for the correctness check): compiled with the
+  `--output-dump-flags`, the program writes its results on **stderr**.
 
-- Use a dynamic parameter for minimizing a value (e.g., memory or volume):
+PolyBench and NPDP_Bench already do this:
 
-  `python tools/finetune.py --param V "dyn[min,1024]" bench.c`
+| | time | dump flags | notes |
+|---|---|---|---|
+| PolyBench | `-DPOLYBENCH_TIME` | `-DPOLYBENCH_DUMP_ARRAYS` (default) | values printed with `%0.2lf` |
+| NPDP_Bench | `-DNPDP_TIME` | `-DNPDP_DUMP` | needs a fixed `-DNPDP_RSEED=<seed>` so both programs get the same input |
 
-## Options
+The program runs with the per-run work directory as its current directory, so it must
+not depend on files relative to the directory finetune was started from.
 
-- **sources**: One or more source paths to compile/run. Positional arguments.
-- **--log-file PATH**: Save the script log output to PATH.
-- **-o, --output PATH**: Append an output path (json or csv). Can be specified multiple times.
-- **--pluto [PLUTO_CMD]**: Enable transformation via Pluto. Optionally provide a Pluto command; when omitted `--pluto` will enable Pluto and try to resolve the default command.
-- **--pluto-flags FLAG...**: Extra flags to pass to Pluto. Can be repeated.
-- **--pluto-custom-vec-pragma PRAGMA**: Custom vectorization pragma to inject when using Pluto.
-- **--param NAME EXPR**: Declare an experiment parameter to sweep or finetune. See "Parameter expression syntax" below for the supported formats. Can be specified multiple times to supply multiple parameters.
-- **--compiler-cflags FLAG...**: Flags passed to the compiler as cflags (e.g. optimization flags). Can be repeated.
-- **--compiler-extra-flags FLAG...**: Extra flags passed to the compiler on top of the default cflags.
-- **-I, --include-dir PATH...**: Additional include directories for the compiler.
-- **--output-dump-baseline PATH...**: Source(s) used to generate baseline outputs for result comparison.
-- **--output-dump-flags [FLAGS]**: Extra flags to pass when compiling for output dumping (both baseline and variant). Default is `-DPOLYBENCH_DUMP_ARRAYS` (PolyBench). For NPDP benchmarks use `-DNPDP_DUMP` together with a fixed `-DNPDP_RSEED=<seed>`, as `scripts/npdp/run_*.sh` do.
-- **--compiler-bin BIN**: Path to compiler binary (e.g. `/usr/bin/gcc`). If omitted the script attempts to use `gcc` from PATH.
-- **--env ENV_FILE**: Path to a file with environment variable definitions to load before runs.
-- **--save-incorrect-sources [DIR]**: If specified, sources that produce incorrect outputs will be saved to DIR.
-- **--force-omp-schedule OMP_SCHEDULE**: Force a specific OpenMP schedule for runs (overrides `OMP_SCHEDULE` in environment).
-- **--timeout SECONDS**: Timeout per run in seconds (0 = no timeout).
-- **--perf-nrun N**: Number of runs used for performance measurement (default 5).
-- **--perf-nmedianrun N**: Number of median runs used when computing trimmed means (default 3).
-- **--insert-include FILE...**: Insert header include directives into the source before compilation.
+## Examples
 
-### Parameter expression syntax
+The PolyBench examples assume `source sourceme` and
+`U=$POLYBENCH_DIR/utilities; G=$POLYBENCH_DIR/linear-algebra/blas/gemm`.
 
-The `--param NAME EXPR` option supports three expression forms. Examples show how to declare parameters to the finetune engine.
+Pesto source, two divisors, with the correctness check and JSON/CSV results:
 
-- Range (square brackets): ``[MIN,MAX]`` or ``[MIN,MAX,STEP]`` or ``[MIN,MAX,pow2]``
-  - Example: `--param T0 "[16,256,16]"` iterates T0 = 16, 32, 48, ..., 256 (step 16)
-  - Example: `--param T0 "[8,512,pow2]"` iterates powers-of-two from 8 up to 512 (8,16,32,...)
-  - Notes: `MIN` and `MAX` are integers; if `STEP` is `pow2`, the parser sets `pow2=True` and interprets values as powers of two.
+```bash
+python3 tools/finetune "$U/polybench.c" "$G/gemm.pesto.c" -I "$U" \
+    --compiler-extra-flags="-lm -DEXTRALARGE_DATASET -DPOLYBENCH_TIME" \
+    --env env/omp32.env --force-omp-schedule static \
+    --param DIV0 "[8,256,pow2]" --param DIV1 "[8,512,pow2]" \
+    --output-dump-baseline "$U/polybench.c" "$G/gemm.c" \
+    --log-file gemm.log -o gemm.json -o gemm.csv
+```
 
-- List (curly braces): ``{v1,v2,v3,...}``
-  - Example: `--param T0 "{16,32,64}"` tries exactly the listed values.
+Pluto, tile sizes `T0..T2`. Pass flags that start with `-` as one `=` argument:
 
-- Dynamic parameters (prefix `dyn[...]`): tune a parameter using a search strategy instead of exhaustive enumeration.
-  - Minimize form: `dyn[min,INIT]` — create a minimization parameter seeded with `INIT`. The engine will try to reduce the value while keeping correct behavior.
-    - Example: `--param V "dyn[min,1024]"`
-  - Tile-volume form: `dyn[tpz_vol,INIT,MAX]` — dynamic search over a tile-volume-like parameter, seeded with `INIT` and bounded by `MAX` (MAX optional). The implementation uses a heuristic search (golden-ratio-like narrowing and stability checks).
-    - Example: `--param VOL "dyn[tpz_vol,32,10000]"`
+```bash
+python3 tools/finetune "$U/polybench.c" "$G/gemm.c" -I "$U" \
+    --pluto "$PLUTO_BIN" \
+    --pluto-flags="--tile --parallel --diamond-tile --nounroll --prevector" \
+    --pluto-custom-vec-pragma="#pragma GCC ivdep" \
+    --compiler-extra-flags="-lm -DEXTRALARGE_DATASET -DPOLYBENCH_TIME" \
+    --param T0 "[16,256,pow2]" --param T1 "[16,256,pow2]" --param T2 "[16,256,pow2]" \
+    --output-dump-baseline "$U/polybench.c" "$G/gemm.c"
+```
 
-Only one dynamic parameter is allowed per experiment. Non-dynamic parameters are enumerated first; the dynamic parameter (if any) is tuned via a targeted search.
+NPDP, dynamic schedule, 5 s per timed run:
 
-## Behavior and measurement
+```bash
+python3 tools/finetune "$NPDP_DIR/nussinov/nussinov.pesto.c" -I "$NPDP_DIR/include" \
+    --compiler-cflags "-march=native -O3 -fopenmp" \
+    --compiler-extra-flags="-lm -DN=2000 -DNPDP_TIME -DNPDP_RSEED=42" \
+    --force-omp-schedule dynamic --timeout 5 \
+    --param DIV0 "[2,512,pow2]" \
+    --output-dump-baseline "$NPDP_DIR/nussinov/nussinov.c" --output-dump-flags=-DNPDP_DUMP
+```
 
-- The script compiles sources into an executable for each parameter configuration (unless a transformation step produces a precompiled binary).
-- Performance measurement: the script runs each configuration and records a kernel execution time. For top candidates it re-runs multiple times to compute a trimmed mean and standard deviation (`--perf-nrun`, `--perf-nmedianrun`).
-- Safety/correctness: if `--output-dump-baseline` is provided the script will compile and run the baseline executable with `-DPOLYBENCH_DUMP_ARRAYS` and compare outputs (hash-based) to ensure transformed binaries produce correct results. Incorrect outputs can be saved with `--save-incorrect-sources`.
-- OpenMP: the script may set `OMP_SCHEDULE` when `--force-omp-schedule` is specified; otherwise it inherits environment values. Use `--env FILE` to load a file of environment variables before runs.
+## Parameters
 
-## Advanced: implementation details
+`--param NAME EXPR`, repeated once per parameter.
 
-This section is intended for maintainers and contributors who want to understand or extend the finetune engine. See the source for exact implementation: [tools/finetune.py](tools/finetune.py).
+| EXPR | values | example |
+|---|---|---|
+| `[MIN,MAX]` | MIN, MIN+10, ... up to MAX | `[0,30]` → 0 10 20 30 |
+| `[MIN,MAX,STEP]` | MIN, MIN+STEP, ... up to MAX | `[16,64,16]` → 16 32 48 64 |
+| `[MIN,MAX,pow2]` | powers of two in [MIN, MAX] | `[3,32,pow2]` → 4 8 16 32 |
+| `{a,b,c}` | exactly these values | `{16,32,64}` |
+| `{=a,b,c=}` | a *set*: see below | `{=16,32=}` |
 
-- **Core components**:
-  - `FTOptions`: central CLI/options parser and validation. It builds the argument parser and converts CLI arguments into typed runtime configuration used by the experiment engine.
-  - `FTParameter` family: representations of experiment parameters.
-    - `FTParameterRange`: param defined by a numeric range (min/max/step or pow2).
-    - `FTParameterList`: param defined by an explicit list of integers.
-    - `FTParameterMinimize`: dynamic parameter for minimization search seeded with an initial value.
-    - `FTParameterDynVol`: dynamic tile-volume parameter with init and optional max.
-  - `FTParamInstance`: small container holding a parameter name and concrete integer value for a single run.
+- All parameters are combined as a **Cartesian product**: `--param A "{1,2}" --param B
+  "{3,4}"` gives (1,3) (1,4) (2,3) (2,4).
+- **Sets** (`{=...=}`) are **zipped** instead: `--param A "{=1,2=}" --param B "{=3,4=}"`
+  gives (1,3) (2,4). Either all parameters are sets of the same length, or none is.
+- **Pluto tile sizes** come from the parameters named `T<n>`. They are written to
+  Pluto's `tile.sizes` file ordered by `n`. Only the order matters: `T0 T1 T2` and
+  `T1 T2 T3` both give three sizes. The `T<n>` parameters are also passed as `-D` macros
+  like any other.
+- **Dynamic parameters** (`dyn[min,INIT]`, `dyn[tpz_vol,INIT,MAX]`) search one parameter
+  with a heuristic instead of enumerating it. At most one is allowed, and it is searched
+  for each combination of the others. The scripts no longer use them; the code is kept
+  unchanged in `dynamic.py`.
 
-- **Run model**:
-  - `FTRunBuilder`: builder pattern that chains transformations (Pluto, OMP schedule insertion, include insertion, compilation) and finally produces an `FTRun`.
-  - `FTRunBuilderTransform` and concrete steps:
-    - `FTRunBuilderStepPluto`: runs Pluto with configured tile sizes and flags and produces transformed source files.
-    - `FTRunBuilderStepCompile`: compiles sources to an executable using the configured compiler and flags.
-    - `FTRunBuilderStepOmpSchedule`: injects or replaces OpenMP schedule pragmas.
-    - `FTRunBuilderInsertIncludes`: inserts requested `#include` directives near the top of the file.
+## How a configuration is built
 
-- **Execution and measurement**:
-  - `FTRun.exec()`: executes the prepared binary with a controlled environment, optional timeout, and captures stdout/stderr and exit codes.
-  - `FTExperiment.best_runs`: the experiment keeps a fixed-size sorted list (smallest scores) of best runs. The list stores tuples of `(score, param_instances)`.
-  - Reruns: after an initial sweep the top candidates are rerun to compute a trimmed mean and standard deviation; results are sorted by trimmed-mean score.
+Each configuration is built in its **own temporary work directory**:
 
-- **Parameter generation & searching**:
-  - `_gen_param_instances()`: enumerates all non-dynamic parameters as a Cartesian product. If there is a dynamic parameter it is appended to the end of the parameter list and handled specially.
-  - Exhaustive ranges: `FTParameterRange` produces either arithmetic sequences (by `step`) or powers-of-two sequences when `pow2=True`.
-  - Dynamic strategies:
-    - `FTParameterMinimize`: binary/halving-style strategy that reduces a numeric value until a lower bound (controlled by `options.minimize_min_step`) is reached, ensuring runs remain valid.
-    - `FTParameterDynVol` (tpz_vol): performs an adaptive search around observed minima using a golden-ratio-like narrowing and stability checks to avoid noisy artifacts.
-  - Only one dynamic parameter is supported per experiment; mixing multiple dynamic parameters raises an error.
+1. the sources are **copied** into the work directory;
+2. **Pluto** (`--pluto`): `polycc` runs in the work directory on every source that has a
+   `#pragma scop`, with the `T<n>` tile sizes;
+3. **OpenMP schedule** (`--force-omp-schedule S`): adds `schedule(S)` to every
+   `#pragma omp ... for ...` line without a `schedule` clause (other OpenMP pragmas are
+   left alone, since the clause is invalid there);
+4. **includes** (`--insert-include`): adds `#include <h>` at the top of each source,
+   unless it already includes `h`;
+5. **maxcut** (`--gen-maxcut`): generates `maxcut.h` in the work directory (see the
+   option below);
+6. **compile**: `<compiler> <cflags> <sources> -o <bin> <extra flags> -DNAME=value...`,
+   plus `-iquote <dir>` for the directory of each original source. Quoted includes
+   such as `#include "gemm.h"`, or Pesto's `*.trahrhe.*.h` headers, still resolve next to
+   the original file. A `maxcut.h` generated in the work directory takes precedence over
+   one left next to the source.
 
-- **Correctness checks and output comparison**:
-  - When `--output-dump-baseline` is provided the engine builds and runs the baseline executable with `-DPOLYBENCH_DUMP_ARRAYS` and collects its output (via stderr capture) to compute a hash. Each candidate's output is compared against this baseline hash; mismatches are reported and optionally saved.
+The re-measurement and the correctness check go through the same steps, so the checked
+binary is the one that was timed (plus the dump flags).
 
-- **Extensibility notes**:
-  - Add new parameter types by subclassing `FTParameter` and extending `_parse_experiment_param` in `FTOptions` to recognize new syntaxes.
-  - Add transformations by implementing `FTRunBuilderTransform.apply()` and adding instances to the `FTRunBuilder` chain.
-  - Measurement strategies can be adjusted by tuning `FTOptions.perf_nrun` and `perf_nmedianrun`.
+The work directory is removed after the run, including after Ctrl-C or an error. So
+nothing is written next to the sources, and several finetunes can run at the same time
+(though concurrent runs disturb each other's timings). Use `--work-dir` to create the
+work directories somewhere other than `$TMPDIR` (or `/tmp`), e.g. if `/tmp` is mounted
+`noexec`.
 
-### Where to look in the code
+A configuration whose build fails (compile error, Pluto error, ...) is logged as
+`N/A (Build failed: <step> failed)` and the sweep continues.
 
-- Primary implementation: [tools/finetune.py](tools/finetune.py)
-  - CLI and parsing: `FTOptions` (method `_init_parser` and `parse`).
-  - Parameter parsing: `_parse_experiment_param` (search for `def _parse_experiment_param`).
-  - Run builder & transforms: classes beginning with `FTRunBuilder` and `FTRunBuilderStep`.
-  - Experiment orchestration: `FTExperiment` methods such as `_gen_param_instances`, `_finetune`, `_finetune_minimize`, `_finetune_dyntpz_vol`, `_measure_perf`, and `_compare_output_with_baseline`.
+## Measurement
+
+- The sweep runs each configuration **once**, so it is only a coarse filter. That is
+  why the `--top-n` best are re-measured.
+- Re-measurement: `--perf-nrun` runs (default 5). The **trimmed mean** is the mean of the
+  `--perf-nmedianrun` values (default 3) around the median. With 5 runs
+  `[1.0, 1.1, 1.2, 1.3, 5.0]` and 3 median runs it averages `1.1 1.2 1.3`, which removes
+  the outliers. `STD Dev %` is the standard deviation of all runs over the trimmed mean.
+- Configurations are ranked by trimmed mean. One that fails during re-measurement is
+  dropped (`Not enough runs completed`).
+- `--timeout S` applies to every timed run (sweep and re-measurement). A run that times
+  out is killed and logged as `S.00 (Timeout expired)`. It counts as a failure.
+- `--dump-timeout S` applies to the dump runs of the correctness check. It is separate
+  because the baseline is usually sequential and dumping is slow. Default: no timeout.
+
+## Correctness check
+
+Enabled by `--output-dump-baseline SOURCE...` (the reference program, e.g. the original
+PolyBench kernel). The baseline and the candidates are compiled with
+`--output-dump-flags`, and their stderr dumps are compared.
+
+- Dumps are split into whitespace-separated words. Line layout doesn't matter.
+- **Numbers** match when `|run − baseline| ≤ atol + rtol × |baseline|`. The defaults,
+  `--output-compare-rtol 1e-5` and `--output-compare-atol 1e-2`, absorb the last-digit
+  rounding of PolyBench's 2-decimal output and small differences from reordering or FMA
+  contraction. `nan` only matches `nan`. Set both to `0` for an exact comparison.
+- **Text** (`begin dump: C`, ...) must match exactly, and both dumps must have the same
+  number of words.
+- Candidates are checked in trimmed-mean order. The check **stops at the first match**,
+  logged as `Best correct run: {...}`. If none matches, finetune logs
+  `No run produced an output matching the baseline.`
+- For each candidate the log gives the number of values, mismatches, max absolute and
+  relative error, and the first mismatch:
+  `Run {T0=32} output comparison: 44000 values, 0 mismatches, max abs err 0, max rel err 0`.
+- A warning is printed when a dump has no number at all: the dump flags are probably wrong.
+- `--save-incorrect-sources DIR` copies the files of the work directory of each incorrect
+  candidate to `DIR`, named `<file stem>_(<NAME>=<value>_...)<suffix>`.
+
+When nothing matches, look at the first mismatch. A large relative error means a real
+bug. A tiny one just above the tolerance may only need a looser `--output-compare-rtol`.
+
+## Outputs
+
+### Log
+
+The log goes to stderr and, with `--log-file`, is also appended to that file. Every line
+is `YYYY-MM-DD HH:MM:SS [LEVEL] finetune: message`.
+
+`tools/gen_plot.py` parses it and depends on:
+
+- the `Parsed options:` block, up to `Starting experiment...` (`Key: value` lines,
+  continuation lines indented, keys such as `Sources`, `Compiler version`,
+  `Compiler extra flags`, `Top N runs`, `Pluto`);
+- the line `Measuring performance of the best runs...`, followed by a header line and one
+  line per configuration: `<param values> <score> <trimmed mean> <stddev> <stddev %>`.
+
+Keep these unchanged, or update `gen_plot.py` at the same time.
+
+### JSON (`-o results.json`)
+
+```jsonc
+{
+  "version": 1,
+  "interrupted": false,          // true after Ctrl-C / SIGTERM / crash: partial results
+  "options": {                   // what defines the experiment
+    "sources": [...], "parameters": ["T0: [8, 256]pow2", ...],
+    "compiler": "...", "compiler_version": "gcc (GCC) 16.2.0",
+    "compiler_cflags": [...], "compiler_extra_flags": [...],
+    "pluto": {"enabled": false, "binary": null, "flags": [...], "custom_vec_pragma": null},
+    "force_omp_schedule": "static", "env": {"OMP_NUM_THREADS": "32", ...},
+    "timeout": 0, "dump_timeout": 0, "perf_nrun": 5, "perf_nmedianrun": 3, "top_n": 20,
+    "output_dump_baseline": [...], "output_dump_flags": [...],
+    "output_compare_rtol": 1e-05, "output_compare_atol": 0.01
+  },
+  "sweep": [                     // one entry per sweep run, in run order
+    {"params": {"T0": 8}, "time": 0.0034, "error": null},
+    {"params": {"T0": 16}, "time": null, "error": "Build failed: FTRunBuilderStepCompile failed"}
+  ],
+  "perf": [                      // one entry per re-measured configuration
+    {"params": {"T0": 8}, "sweep_time": 0.0034, "times": [0.0033, 0.0032, 0.0035],
+     "trimmed_mean": 0.0033, "stddev": 0.00015, "stddev_pct": 4.6, "error": null}
+  ],
+  "comparison": {                // null without --output-dump-baseline
+    "baseline_hash": "d470…",    // sha256 of the baseline dump
+    "baseline_error": null,      // set if the baseline itself failed
+    "runs": [                    // checked candidates, in check order
+      {"params": {"T0": 8}, "hash": "d470…", "equal": true, "n_values": 44000,
+       "n_mismatches": 0, "max_abs_err": 0.0, "max_rel_err": 0.0,
+       "first_mismatch": null, "error": null}
+    ]
+  },
+  "best": {"params": {"T0": 8}, "trimmed_mean": 0.0033},          // fastest, correct or not
+  "best_correct": {"params": {"T0": 8}, "trimmed_mean": 0.0033}   // fastest correct; null if none
+}
+```
+
+Times are in seconds. A value that can't be computed (e.g. an infinite relative error) is
+`null`.
+
+### CSV (`-o results.csv`)
+
+One row per re-measured configuration, fastest trimmed mean first, failed ones last:
+
+| column | content |
+|---|---|
+| one per parameter | its value |
+| `sweep_time` | time of the single sweep run |
+| `trimmed_mean`, `stddev`, `stddev_pct` | re-measurement statistics (empty if it failed) |
+| `error` | why re-measurement failed, empty otherwise |
+| `correct` | `true` / `false`; empty if not checked (the check stops at the first match) |
+| `max_abs_err`, `max_rel_err` | comparison errors, empty if not checked |
+
+## Interrupting
+
+Ctrl-C (SIGINT) or `kill` (SIGTERM) stops the experiment right away. The running
+benchmark is killed, the work directories are removed, and the `-o` files are written
+with what was measured so far (`"interrupted": true`). The exit code is 130.
+
+## Options reference
+
+### Sources and compiler
+
+| option | default | description |
+|---|---|---|
+| `SOURCE...` | | C files compiled together into the benchmark binary |
+| `--compiler-bin BIN` | `gcc` | compiler (name in `PATH` or path) |
+| `--compiler-cflags FLAGS` | `-march=native -O3 -fopenmp` | **replaces** the default flags; placed before the sources |
+| `--compiler-extra-flags FLAGS` | | added after `-o <bin>` (libraries, macros: `-lm -DEXTRALARGE_DATASET`) |
+| `-I, --include-dir DIR...` | | include directories, added to the extra flags |
+| `--insert-include HEADER...` | | headers inserted as `#include <HEADER>` at the top of each source |
+| `--work-dir DIR` | `$TMPDIR` or `/tmp` | where the per-run work directories are created |
+
+Options taking flags accept a single string split on spaces. For flags starting with `-`,
+use the `=` form: `--compiler-extra-flags="-lm -DN=2000"`.
+
+### Parameters
+
+| option | description |
+|---|---|
+| `--param NAME EXPR` | parameter to sweep, see [Parameters](#parameters) |
+| `--gen-maxcut SCRIPT` | path to Pesto's `utilities/gen_maxcut.py`; see below |
+
+`--gen-maxcut`: sources generated by Pesto's trapezoidal tiling document the command that
+generates their `maxcut.h`, in a comment:
+
+```c
+/* max_cut_volume() comes from maxcut.h.
+ * Regenerate it for THIS transformed domain (set --t to your DIV0 value):
+    python3 gen_maxcut.py \
+      --domain "[N] -> { ... }" \
+      --t $((DIV0 * 2)) \
+      --f1 0 \
+      --func max_cut_volume \
+      --out maxcut.h
+ * The --f1 above is min(x1) on this domain; it changes with the domain.
+ */
+```
+
+For each configuration finetune extracts this command (from `python3 gen_maxcut.py` to
+the next line starting with `*`). It replaces `$NAME`, `${NAME}` and `$((expression))`
+with the parameter values (integer `+ - * / %`), `gen_maxcut.py` with `SCRIPT`, and the
+`--out` file with `maxcut.h` in the work directory. It runs the command (which needs
+`iscc`) in the work directory. A parameter used by the command but not given with
+`--param` fails the build of that configuration.
+
+### Pluto
+
+| option | default | description |
+|---|---|---|
+| `--pluto [POLYCC]` | | use Pluto; without a value, `polycc` from `PATH` |
+| `--pluto-flags FLAGS` | `--tile --nounrolljam --parallel` | **replaces** the default flags |
+| `--pluto-custom-vec-pragma PRAGMA` | | removes Pluto's `#pragma ivdep` and replaces `#pragma vector always` with `PRAGMA` |
+
+### OpenMP and environment
+
+| option | description |
+|---|---|
+| `--env FILE` | variables added on top of the current environment for every run. One `KEY=value` per line; empty lines and `#` comments are skipped; surrounding quotes are removed. See `env/*.env` |
+| `--force-omp-schedule S` | adds `schedule(S)` to the OpenMP loop pragmas (see [How a configuration is built](#how-a-configuration-is-built)) and sets `OMP_SCHEDULE=S` |
+
+### Measurement
+
+| option | default | description |
+|---|---|---|
+| `--top-n N` | 20 | configurations of the sweep that are re-measured |
+| `--perf-nrun N` | 5 | runs per re-measured configuration |
+| `--perf-nmedianrun K` | 3 | runs around the median averaged by the trimmed mean (1 ≤ K ≤ N) |
+| `--timeout S` | 0 (none) | timeout of each timed run, in seconds |
+| `--dump-timeout S` | 0 (none) | timeout of each dump run of the correctness check |
+
+### Correctness check
+
+| option | default | description |
+|---|---|---|
+| `--output-dump-baseline SOURCE...` | | reference program; enables the check |
+| `--output-dump-flags FLAGS` | `-DPOLYBENCH_DUMP_ARRAYS` | flags added to the baseline and candidates for the dump runs (adds to the default) |
+| `--output-compare-rtol R` | `1e-5` | relative tolerance |
+| `--output-compare-atol A` | `1e-2` | absolute tolerance |
+| `--save-incorrect-sources [DIR]` | `incorrect_sources` | keep the files of incorrect candidates |
+
+### Outputs
+
+| option | description |
+|---|---|
+| `--log-file FILE` | append the log to FILE (it is also printed on stderr) |
+| `-o, --output FILE` | write the results to FILE; `.json` or `.csv`, repeatable |
+
+## For maintainers
+
+### Code layout
+
+The code is in the [tools/finetune/](../tools/finetune/) package:
+
+| module | content |
+|---|---|
+| `__main__.py`, `cli.py` | entry point, logging, signals, writing the outputs |
+| `options.py` | `FTOptions`: command line parsing and validation |
+| `params.py` | `FTParameter*`, `FTParamInstance`, `parse_param_expr`, `FixedSizeSortedList` |
+| `builder.py` | `FTRunBuilder`: work directory, chain of steps; `tile_sizes_from_params` |
+| `transforms.py` | the steps (`FTRunBuilderStep*`), `FTBuildContext`, `add_omp_schedule`, maxcut command extraction |
+| `workdir.py` | creation and cleanup of the work directories |
+| `run.py` | `FTRun`: runs a binary; `parse_kernel_time` |
+| `experiment.py` | `FTExperiment`: sweep, re-measurement, correctness check; `trimmed_mean` |
+| `compare.py` | `compare_dumps`: tolerant comparison |
+| `results.py` | result records, JSON and CSV writers |
+| `dynamic.py` | dynamic parameter searches (unused by the scripts, kept as is) |
+
+### Extending
+
+- **New parameter syntax**: subclass `FTParameter` and recognize it in
+  `parse_param_expr` (`params.py`). Enumerate it in `FTExperiment._gen_param_instances`.
+- **New build step**: subclass `FTRunBuilderTransform` and implement
+  `apply(bundle, params, ctx)`. Read `bundle.sources`, write new files in
+  `ctx.workdir`, and return a new `FTTransformSourceBundle`, or `None` on failure (the
+  configuration is then reported as a failed build). Add it in
+  `FTExperiment._ftrun_from_options` so every phase uses it.
+- Log format: see [Outputs](#log) before changing a log line.
+
+### Tests
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+The unit tests cover parameter parsing, the comparison, and the helpers (trimmed mean,
+time parsing, tile order, OpenMP and include insertion, maxcut command extraction).
+`test_end_to_end.py` runs finetune on `tests/fixtures/toy/` (a compile error, a fast
+but wrong configuration and a correct one) and checks the JSON/CSV results, the
+cleanup, and two concurrent runs. It is skipped without a C compiler (`$CC`, `gcc` or `cc`).

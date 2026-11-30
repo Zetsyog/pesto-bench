@@ -35,3 +35,4 @@ compile_commands.json
 *.log
 *.tmp
 .cache/
+__pycache__/

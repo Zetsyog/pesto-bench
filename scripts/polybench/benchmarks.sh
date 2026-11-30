@@ -5,7 +5,7 @@
 
 PB_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${PB_SCRIPT_DIR}/../.." && pwd)"
-FINETUNE_BIN="${ROOT_DIR}/tools/finetune.py"
+FINETUNE_BIN="${ROOT_DIR}/tools/finetune"
 
 # Non-stencil kernels (symm, durbin, ludcmp, deriche, floyd-warshall and
 # nussinov are not benchmarked).
