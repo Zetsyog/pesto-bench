@@ -7,7 +7,7 @@
 # Placeholders: {bench} {path} {size} {N} {datasets} {root}.
 
 [defaults]
-env = "env/omp32.env"
+env = "env/omp64.env"
 cflags = "-march=native -O3 -fopenmp"
 perf_nrun = 40
 perf_nmedianrun = 20
