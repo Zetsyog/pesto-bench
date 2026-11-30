@@ -198,11 +198,54 @@ PolyBench kernel). The baseline and the candidates are compiled with
   relative error, and the first mismatch:
   `Run {T0=32} output comparison: 44000 values, 0 mismatches, max abs err 0, max rel err 0`.
 - A warning is printed when a dump has no number at all: the dump flags are probably wrong.
-- `--save-incorrect-sources DIR` copies the files of the work directory of each incorrect
-  candidate to `DIR`, named `<file stem>_(<NAME>=<value>_...)<suffix>`.
-
 When nothing matches, look at the first mismatch. A large relative error means a real
 bug. A tiny one just above the tolerance may only need a looser `--output-compare-rtol`.
+
+### Saving incorrect runs
+
+With `--save-incorrect [DIR]` (default `incorrect`), each candidate whose output doesn't
+match is kept for debugging, with everything needed to reproduce it:
+
+```text
+DIR/<YYYYmmdd-HHMMSS>_<benchmark>/     one per experiment (benchmark = stem of the last source)
+  baseline/                            copy of the baseline build, created at the first incorrect run
+    <baseline sources>  <name>.bin  baseline.dump.gz
+  T0=1_T1=16/                          one per incorrect configuration
+    <copied sources>  <generated files: *.pluto.c, *.omp.c, maxcut.h, ...>  <name>.bin
+    output.dump.gz                     its output dump
+    info.json                          what went wrong and how it was built
+    rerun.sh                           re-run it and compare again
+```
+
+The configuration folder is the run's [work directory](#how-a-configuration-is-built),
+moved instead of deleted, so it holds exactly what was compiled. Dumps are gzipped; read
+them with `zless`. Since only the candidates checked before the first correct one are
+compared, those are the ones that can be saved. Several experiments can share the same
+DIR (the scripts use one per day); a name clash adds `_2`, `_3`, ... The JSON results
+give each saved folder in `comparison.runs[].saved_to`.
+
+`info.json` contains:
+
+| field | content |
+|---|---|
+| `params` | the configuration |
+| `saved_at`, `sources`, `baseline_sources` | when, and from which sources |
+| `comparison` | `n_values`, `n_mismatches`, `max_abs_err`, `max_rel_err`, `rtol`, `atol`, `first_mismatch`, `output_hash`, `baseline_hash` |
+| `mismatches` | the first 20 differences: `index` (token position), `line` (in the baseline dump), `expected`, `got`, `abs_err`, `rel_err` |
+| `commands` | every command, in order (`pluto`, `gen_maxcut` with its concrete domain, `compile`, `run`), with paths pointing into the saved folder |
+| `env` | the `--env` variables of the run |
+
+`rerun.sh` runs the saved binary with the same environment, writes its dump to
+`output.rerun.dump`, and compares it with `../baseline/baseline.dump.gz` using the same
+tolerances. It exits with 0 if the output now matches and 1 if it is still wrong, so it
+also tells you whether a failure is reproducible (a race shows up as a varying result).
+To rebuild after editing a generated file, take the `compile` command from `info.json`.
+
+The comparison itself can be run by hand on any two dumps (`.gz` or not):
+
+```bash
+python3 tools/finetune/compare.py baseline.dump.gz output.dump.gz --rtol 1e-5 --atol 1e-2
+```
 
 ## Outputs
 
@@ -235,7 +278,8 @@ Keep these unchanged, or update `gen_plot.py` at the same time.
     "force_omp_schedule": "static", "env": {"OMP_NUM_THREADS": "32", ...},
     "timeout": 0, "dump_timeout": 0, "perf_nrun": 5, "perf_nmedianrun": 3, "top_n": 20,
     "output_dump_baseline": [...], "output_dump_flags": [...],
-    "output_compare_rtol": 1e-05, "output_compare_atol": 0.01
+    "output_compare_rtol": 1e-05, "output_compare_atol": 0.01,
+    "gen_maxcut": null, "maxcut_instantiate": false, "maxcut_params": {}
   },
   "sweep": [                     // one entry per sweep run, in run order
     {"params": {"T0": 8}, "time": 0.0034, "error": null},
@@ -251,7 +295,8 @@ Keep these unchanged, or update `gen_plot.py` at the same time.
     "runs": [                    // checked candidates, in check order
       {"params": {"T0": 8}, "hash": "d470…", "equal": true, "n_values": 44000,
        "n_mismatches": 0, "max_abs_err": 0.0, "max_rel_err": 0.0,
-       "first_mismatch": null, "error": null}
+       "first_mismatch": null, "error": null,
+       "saved_to": null}         // --save-incorrect folder of an incorrect run
     ]
   },
   "best": {"params": {"T0": 8}, "trimmed_mean": 0.0033},          // fastest, correct or not
@@ -304,6 +349,8 @@ use the `=` form: `--compiler-extra-flags="-lm -DN=2000"`.
 |---|---|
 | `--param NAME EXPR` | parameter to sweep, see [Parameters](#parameters) |
 | `--gen-maxcut SCRIPT` | path to Pesto's `utilities/gen_maxcut.py`; see below |
+| `--maxcut-instantiate` | instantiate the parametric gen_maxcut domain from the benchmark macros; see [Parametric domains](#parametric-domains---maxcut-instantiate---maxcut-param) |
+| `--maxcut-param NAME=VALUE` | value of a domain parameter (repeatable); implies `--maxcut-instantiate` |
 
 `--gen-maxcut`: sources generated by Pesto's trapezoidal tiling document the command that
 generates their `maxcut.h`, in a comment:
@@ -327,6 +374,44 @@ with the parameter values (integer `+ - * / %`), `gen_maxcut.py` with `SCRIPT`, 
 `--out` file with `maxcut.h` in the work directory. It runs the command (which needs
 `iscc`) in the work directory. A parameter used by the command but not given with
 `--param` fails the build of that configuration.
+
+#### Parametric domains (`--maxcut-instantiate`, `--maxcut-param`)
+
+Pesto writes the domain with the problem size as isl parameters, e.g.
+`[_PB_N] -> { [t2, t4] : 0 <= t2 < _PB_N and ... and _PB_N >= 10 }` for PolyBench or
+`[n, l] -> { ... }` for NPDP. With a parametric domain, gen_maxcut generates a
+`max_cut_volume` that also takes the parameters, while the generated code calls
+`max_cut_volume(b)`. lexmin(x1) can also be piecewise in a parameter, which gen_maxcut
+can't use. Pesto's own test harness therefore instantiates the domain before calling
+gen_maxcut, and these options do the same:
+
+- `--maxcut-instantiate` replaces each parameter by its value for the benchmark being
+  built. Values are read from the benchmark's macros: parameter `_PB_X` takes the value of
+  macro `X` (PolyBench's `_PB_X` is the runtime variable `x` by default, while `X` is the
+  dataset size), and any other parameter `P` takes macro `P`. A small probe program, made of
+  the source's `#include` lines (except `maxcut.h`) and a `main` printing these macros, is
+  compiled with the benchmark's flags (`--compiler-cflags`, `--compiler-extra-flags`, `-I`,
+  the dataset `-D...`) and run once per experiment.
+- `--maxcut-param NAME=VALUE` (repeatable) gives a value explicitly and implies
+  `--maxcut-instantiate`. Explicit values win over macros. NPDP's `n` and `l` are not
+  macros, so give them: `--maxcut-param n=2000 --maxcut-param l=0` (`l` is
+  `NPDP_MIN_LOOP`, 0 by default).
+
+Instantiation substitutes the values (`4_PB_N` becomes `4*2000`). Constraints left
+without any variable (the parameter context, such as `_PB_N >= 10`) are **checked** and
+then dropped: a value that violates one fails that configuration's build with the
+constraint in the log. A parameter that has no value also fails the build, and the error
+names it. The values used are logged once (`gen_maxcut domain parameters: _PB_N=2000
+(macro N)`), and the concrete command is in the `commands` of a saved incorrect run.
+
+Example, a PolyBench TPZ source:
+
+```bash
+python3 tools/finetune "$U/polybench.c" "$G/gemm.pesto.c" -I "$U" \
+    --compiler-extra-flags="-lm -DEXTRALARGE_DATASET -DPOLYBENCH_TIME" \
+    --param DIV0 "[2,256,pow2]" --param DIV2 "[4,512,pow2]" \
+    --gen-maxcut pesto/utilities/gen_maxcut.py --maxcut-instantiate
+```
 
 ### Pluto
 
@@ -361,7 +446,7 @@ with the parameter values (integer `+ - * / %`), `gen_maxcut.py` with `SCRIPT`, 
 | `--output-dump-flags FLAGS` | `-DPOLYBENCH_DUMP_ARRAYS` | flags added to the baseline and candidates for the dump runs (adds to the default) |
 | `--output-compare-rtol R` | `1e-5` | relative tolerance |
 | `--output-compare-atol A` | `1e-2` | absolute tolerance |
-| `--save-incorrect-sources [DIR]` | `incorrect_sources` | keep the files of incorrect candidates |
+| `--save-incorrect [DIR]` | `incorrect` | keep each incorrect candidate (sources, binary, dump, `info.json`, `rerun.sh`); see [Saving incorrect runs](#saving-incorrect-runs). `--save-incorrect-sources` is an alias |
 
 ### Outputs
 
@@ -382,11 +467,13 @@ The code is in the [tools/finetune/](../tools/finetune/) package:
 | `options.py` | `FTOptions`: command line parsing and validation |
 | `params.py` | `FTParameter*`, `FTParamInstance`, `parse_param_expr`, `FixedSizeSortedList` |
 | `builder.py` | `FTRunBuilder`: work directory, chain of steps; `tile_sizes_from_params` |
-| `transforms.py` | the steps (`FTRunBuilderStep*`), `FTBuildContext`, `add_omp_schedule`, maxcut command extraction |
+| `transforms.py` | the steps (`FTRunBuilderStep*`), `FTBuildContext` (work dir, source dirs, commands run), `add_omp_schedule` |
+| `maxcut.py` | gen_maxcut command extraction, `$NAME`/`$((expr))` substitution, domain instantiation (ported from Pesto's `test/harness/run_bench.py`), macro probe |
 | `workdir.py` | creation and cleanup of the work directories |
 | `run.py` | `FTRun`: runs a binary; `parse_kernel_time` |
 | `experiment.py` | `FTExperiment`: sweep, re-measurement, correctness check; `trimmed_mean` |
-| `compare.py` | `compare_dumps`: tolerant comparison |
+| `compare.py` | `compare_dumps`: tolerant comparison; also a command-line tool (stdlib only) used by `rerun.sh` |
+| `save.py` | `IncorrectRunSaver`: the `--save-incorrect` folders, `info.json`, `rerun.sh` |
 | `results.py` | result records, JSON and CSV writers |
 | `dynamic.py` | dynamic parameter searches (unused by the scripts, kept as is) |
 
@@ -408,7 +495,8 @@ python3 -m unittest discover -s tests -v
 ```
 
 The unit tests cover parameter parsing, the comparison, and the helpers (trimmed mean,
-time parsing, tile order, OpenMP and include insertion, maxcut command extraction).
-`test_end_to_end.py` runs finetune on `tests/fixtures/toy/` (a compile error, a fast
-but wrong configuration and a correct one) and checks the JSON/CSV results, the
-cleanup, and two concurrent runs. It is skipped without a C compiler (`$CC`, `gcc` or `cc`).
+time parsing, tile order, OpenMP and include insertion). `test_maxcut.py` covers the
+gen_maxcut command, domain instantiation, the macro probe and the step with a fake
+`gen_maxcut.py`. `test_end_to_end.py` runs finetune on `tests/fixtures/toy/` (a compile
+error, a fast but wrong configuration and a correct one) and checks the JSON/CSV results,
+the saved incorrect run and its `rerun.sh`, the cleanup, and two concurrent runs. It is skipped without a C compiler (`$CC`, `gcc` or `cc`).

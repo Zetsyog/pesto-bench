@@ -31,6 +31,11 @@ def remove_workdir(path: Path) -> None:
     shutil.rmtree(path, ignore_errors=True)
 
 
+def forget_workdir(path: Path) -> None:
+    """Stop tracking a work directory (it was moved or must be kept)."""
+    _live.discard(path)
+
+
 @atexit.register
 def remove_all_workdirs() -> None:
     """Remove every work directory not cleaned up yet."""

@@ -14,7 +14,7 @@ ALL_BENCHMARKS=(
 	# "medley/nussinov"
 )
 
-FINETUNE_BIN="./tools/finetune.py"
+FINETUNE_BIN="./tools/finetune"
 
 if [ -z "$POLYBENCH_DIR" ]; then
 	echo "Please set POLYBENCH_DIR environment variable to point to the PolyBench directory."

@@ -54,7 +54,7 @@ for benchmark in "${ALL_BENCHMARKS[@]}"; do
         --compiler-extra-flags="${EXTRA_FLAGS}"
         --env "${ENV_FILE}"
         --force-omp-schedule static
-        --save-incorrect-sources "${FAILURE_DIR}"
+        --save-incorrect "${FAILURE_DIR}"
         --param DIV0 "[8, 256, pow2]"
         --param DIV1 "[8, 512, pow2]"
         --param DIV2 "[8, 512, pow2]"

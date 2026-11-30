@@ -37,7 +37,7 @@ class FTOptions:
         self.output_compare_rtol: float = 1e-5
         self.output_compare_atol: float = 1e-2
         self.env: dict[str, str] = {}
-        self.save_incorrect_sources: Optional[Path] = None
+        self.save_incorrect: Optional[Path] = None
         self.force_omp_schedule: Optional[str] = None
         self.minimize_min_step: int = 500
         self.timeout: int = 0
@@ -47,6 +47,8 @@ class FTOptions:
         self.perf_nmedianrun: int = 3
         self.additional_includes: list[str] = []
         self.gen_maxcut_script: Optional[Path] = None
+        self.maxcut_instantiate: bool = False
+        self.maxcut_params: dict[str, int] = {}
 
     def _init_parser(self) -> argparse.ArgumentParser:
         parser = argparse.ArgumentParser(
@@ -242,15 +244,18 @@ class FTOptions:
         )
 
         parser.add_argument(
+            "--save-incorrect",
             "--save-incorrect-sources",
             nargs="?",
             const=True,
             default=None,
             type=Path,
             metavar="DIR",
-            dest="save_incorrect_sources",
-            help="If specified, the sources that produce incorrect results "
-            "will be saved in the given directory. ",
+            dest="save_incorrect",
+            help="Save every incorrect run of the correctness check (sources, "
+            "generated files, binary, output dump, info.json, rerun.sh) under "
+            "DIR/<date>_<benchmark>/<params>/. Default DIR: 'incorrect'. "
+            "--save-incorrect-sources is an alias.",
         )
 
         parser.add_argument(
@@ -325,7 +330,27 @@ class FTOptions:
             type=Path,
             metavar="SCRIPT",
             dest="gen_maxcut",
-            help="Call the gen_maxcut.py script to generate the required header file for each DIV0 parameter",
+            help="Path to Pesto's gen_maxcut.py: generate maxcut.h for each "
+            "configuration with the command written in the Pesto-generated source.",
+        )
+
+        parser.add_argument(
+            "--maxcut-instantiate",
+            action="store_true",
+            dest="maxcut_instantiate",
+            help="Instantiate the parametric isl domain of the gen_maxcut command "
+            "with the problem size. Parameters not given with --maxcut-param are "
+            "read from the benchmark macros (_PB_X -> macro X, P -> macro P).",
+        )
+
+        parser.add_argument(
+            "--maxcut-param",
+            action="append",
+            default=[],
+            metavar="NAME=VALUE",
+            dest="maxcut_params",
+            help="Value of a parameter of the gen_maxcut domain (repeatable). "
+            "Implies --maxcut-instantiate. Example: --maxcut-param n=2000.",
         )
 
         return parser
@@ -515,19 +540,20 @@ class FTOptions:
                         continue
                     self.env[key] = value.strip('"').strip("'")
 
-        if ns.save_incorrect_sources:
-            if ns.save_incorrect_sources is True:
-                self.save_incorrect_sources = Path("incorrect_sources")
+        if ns.save_incorrect:
+            if ns.save_incorrect is True:
+                self.save_incorrect = Path("incorrect")
             else:
-                self.save_incorrect_sources = Path(ns.save_incorrect_sources)
+                self.save_incorrect = Path(ns.save_incorrect)
+            self.save_incorrect = self.save_incorrect.absolute()
 
-            if not self.save_incorrect_sources.exists():
+            if not self.save_incorrect.exists():
                 try:
-                    self.save_incorrect_sources.mkdir(parents=True, exist_ok=True)
+                    self.save_incorrect.mkdir(parents=True, exist_ok=True)
                 except OSError as e:
                     logger.error(
                         "Failed to create directory '%s' for saving incorrect sources: %s",
-                        self.save_incorrect_sources,
+                        self.save_incorrect,
                         e,
                     )
                     sys.exit(1)
@@ -575,13 +601,36 @@ class FTOptions:
                 sys.exit(1)
             self.gen_maxcut_script = gen_maxcut_script
 
+        for item in ns.maxcut_params:
+            name, sep, value = item.partition("=")
+            name = name.strip()
+            try:
+                if not sep or not name:
+                    raise ValueError
+                parsed = int(value.strip())
+            except ValueError:
+                logger.error(
+                    "Invalid --maxcut-param '%s': expected NAME=VALUE with an "
+                    "integer value.",
+                    item,
+                )
+                sys.exit(1)
+            if name in self.maxcut_params:
+                logger.error("--maxcut-param '%s' is given twice.", name)
+                sys.exit(1)
+            self.maxcut_params[name] = parsed
+        self.maxcut_instantiate = ns.maxcut_instantiate or bool(self.maxcut_params)
+        if self.maxcut_instantiate and not self.gen_maxcut_script:
+            logger.error("--maxcut-instantiate and --maxcut-param need --gen-maxcut.")
+            sys.exit(1)
+
     def dump(self, level: int = logging.INFO) -> None:
         """Dump the parsed options to the logger."""
         logger.log(level, "Parsed options:")
         logger.log(level, "\tSources: %s", self.sources)
         logger.log(level, "\tOutputs: %s", self.outputs)
         logger.log(level, "\tLog output: %s", self.log_output)
-        logger.log(level, "\tSave incorrect sources: %s", self.save_incorrect_sources)
+        logger.log(level, "\tSave incorrect: %s", self.save_incorrect)
         logger.log(level, "\tForce OpenMP schedule: %s", self.force_omp_schedule)
 
         logger.log(level, "\tCompiler binary: %s", self.compiler_binary)
@@ -648,6 +697,13 @@ class FTOptions:
             "\tOutput compare tolerance: rtol=%g atol=%g",
             self.output_compare_rtol,
             self.output_compare_atol,
+        )
+        logger.log(level, "\tGen maxcut script: %s", self.gen_maxcut_script)
+        logger.log(
+            level,
+            "\tMaxcut domain instantiation: %s %s",
+            self.maxcut_instantiate,
+            " ".join(f"{k}={v}" for k, v in self.maxcut_params.items()),
         )
         logger.log(level, "\tenv:")
         for key, value in self.env.items():

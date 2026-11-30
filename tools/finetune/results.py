@@ -62,6 +62,7 @@ class CompareRecord:
     max_rel_err: Optional[float] = None
     first_mismatch: Optional[str] = None
     error: Optional[str] = None
+    saved_to: Optional[str] = None  # --save-incorrect directory of this run
 
 
 @dataclass
@@ -148,6 +149,9 @@ def options_dict(options: FTOptions) -> dict[str, Any]:
         "output_dump_flags": options.output_dump_extra_flags,
         "output_compare_rtol": options.output_compare_rtol,
         "output_compare_atol": options.output_compare_atol,
+        "gen_maxcut": str(options.gen_maxcut_script) if options.gen_maxcut_script else None,
+        "maxcut_instantiate": options.maxcut_instantiate,
+        "maxcut_params": options.maxcut_params,
     }
 
 

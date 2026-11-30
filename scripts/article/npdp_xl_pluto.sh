@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-FINETUNE_BIN="./tools/finetune.py"
+FINETUNE_BIN="./tools/finetune"
 
 ALL_BENCHMARKS=(
 	# "counting"

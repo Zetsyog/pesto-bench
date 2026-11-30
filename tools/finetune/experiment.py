@@ -3,11 +3,8 @@ and output comparison with a baseline."""
 
 import itertools
 import logging
-import os
-import shutil
 import statistics
 import sys
-import tempfile
 
 from collections.abc import Iterator
 from pathlib import Path
@@ -33,6 +30,7 @@ from .params import (
     FTParamInstance,
 )
 from .run import FTRun
+from .save import BASELINE_DUMP, OUTPUT_DUMP, IncorrectRunSaver
 from .transforms import (
     FTRunBuilderInsertIncludes,
     FTRunBuilderStepGenMaxcut,
@@ -178,7 +176,18 @@ class FTExperiment(DynamicSearchMixin):
             )
 
         if options.gen_maxcut_script:
-            builder.add_transform(FTRunBuilderStepGenMaxcut(options.gen_maxcut_script))
+            builder.add_transform(
+                FTRunBuilderStepGenMaxcut(
+                    options.gen_maxcut_script,
+                    instantiate=options.maxcut_instantiate,
+                    explicit_values=options.maxcut_params,
+                    probe_compile=(
+                        options.compiler_binary,
+                        options.compiler_cflags,
+                        options.compiler_extra_flags,
+                    ),
+                )
+            )
 
         builder.compile(
             compiler_bin=options.compiler_binary,
@@ -319,22 +328,6 @@ class FTExperiment(DynamicSearchMixin):
             ftrun.exec(env=options.env, timeout=options.dump_timeout)
         return ftrun.exit_code == 0
 
-    def _save_incorrect(
-        self, options: FTOptions, ftrun: FTRun, params: tuple[FTParamInstance, ...]
-    ) -> None:
-        assert options.save_incorrect_sources is not None
-        params_str = "_".join(f"{p.name}={p.value}" for p in params)
-        files = sorted(ftrun.workdir.iterdir()) if ftrun.workdir else []
-        for file in files:
-            if file.is_file():
-                try:
-                    name = f"{file.stem}_({params_str}){file.suffix}"
-                    shutil.copy(file, options.save_incorrect_sources / name)
-                except OSError as e:
-                    logger.error(
-                        "Failed to save incorrect source file '%s': %s", file, e
-                    )
-
     def _compare_output_with_baseline(self, options: FTOptions) -> None:
         """Compare the output of the best runs with the baseline output.
 
@@ -349,12 +342,12 @@ class FTExperiment(DynamicSearchMixin):
             logger.error("No trimmed mean results available for comparison.")
             return
 
-        fd, tmp = tempfile.mkstemp(prefix="finetune_baseline_", suffix=".dump")
-        os.close(fd)
-        baseline_dump = Path(tmp)
-        fd, tmp = tempfile.mkstemp(prefix="finetune_run_", suffix=".dump")
-        os.close(fd)
-        run_dump = Path(tmp)
+        saver = (
+            IncorrectRunSaver(options.save_incorrect, options)
+            if options.save_incorrect
+            else None
+        )
+        baseline_run: Optional[FTRun] = None
 
         try:
             # First, run the baseline to generate the expected output
@@ -370,9 +363,9 @@ class FTExperiment(DynamicSearchMixin):
                 )
                 .build()
             )
-            baseline_ok = self._run_dump(baseline_run, options, baseline_dump)
-            baseline_run.cleanup()
-            if not baseline_ok:
+            assert baseline_run.workdir is not None
+            baseline_dump = baseline_run.workdir / BASELINE_DUMP
+            if not self._run_dump(baseline_run, options, baseline_dump):
                 logger.error(
                     "Baseline run failed with exit code: %s",
                     baseline_run.exit_code
@@ -384,6 +377,8 @@ class FTExperiment(DynamicSearchMixin):
 
             self.results.baseline_hash = file_sha256(baseline_dump)
             logger.info("Baseline output hash: %s", self.results.baseline_hash)
+            if saver is not None:
+                saver.set_baseline(baseline_run, self.results.baseline_hash)
             logger.info(
                 "Output comparison tolerance: rtol=%g atol=%g",
                 options.output_compare_rtol,
@@ -398,6 +393,8 @@ class FTExperiment(DynamicSearchMixin):
                 ftrun = self._ftrun_from_options(
                     options, param_instances, options.output_dump_extra_flags
                 )
+                assert ftrun.workdir is not None
+                run_dump = ftrun.workdir / OUTPUT_DUMP
                 if not self._run_dump(ftrun, options, run_dump):
                     record.error = ftrun.error_str() or "run failed"
                     logger.error(
@@ -438,8 +435,9 @@ class FTExperiment(DynamicSearchMixin):
                         " ".join(options.output_dump_extra_flags),
                     )
 
-                if not result.equal and options.save_incorrect_sources:
-                    self._save_incorrect(options, ftrun, param_instances)
+                if not result.equal and saver is not None:
+                    saved = saver.save(ftrun, param_instances, result, record.hash)
+                    record.saved_to = str(saved) if saved else None
                 ftrun.cleanup()
 
                 if result.equal:
@@ -463,8 +461,8 @@ class FTExperiment(DynamicSearchMixin):
                     correct[0],
                 )
         finally:
-            for path in (baseline_dump, run_dump):
-                path.unlink(missing_ok=True)
+            if baseline_run is not None:
+                baseline_run.cleanup()
 
     def start(self, options: FTOptions) -> None:
         """Start the given experiment
