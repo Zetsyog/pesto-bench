@@ -362,6 +362,28 @@ python3 tools/finetune ... --load-best best.json --perf-nrun 10
 - In the JSON results of a restarted run, `sweep` is empty and `options.load_best` gives
   the file.
 
+### From a log file
+
+For a run made without `--save-best`, `tools/best_from_log.py` builds the same file from
+the sweep lines of its log (`--log-file`, or the captured stderr):
+
+```bash
+python3 tools/best_from_log.py run.log -o best.json            # last experiment of the log
+python3 tools/best_from_log.py run.log --list                  # experiments with a sweep
+python3 tools/best_from_log.py run.log --experiment 0 --top-n 10 -o best.json
+```
+
+- `--log-file` appends, so a log can hold several experiments. The last one with a sweep
+  is used by default; `--experiment K` picks another (numbered as `--list` prints them,
+  negative values count from the end).
+- `--top-n` defaults to the experiment's `Top N runs`.
+- Failed sweep runs (`N/A ...`, timeouts) are skipped. A sweep that never reached
+  `Measuring performance of the best runs...` gives `"complete": false`.
+- Times have the 6 decimals of the log. Parameter names truncated to 15 characters in the
+  sweep header are restored from the `Parameters` block of the options.
+- `options` holds the `Parsed options` block of the log (as strings), plus `log_file` and
+  `log_start`.
+
 ## Options reference
 
 ### Sources and compiler
@@ -513,7 +535,7 @@ The code is in the [tools/finetune/](../tools/finetune/) package:
 | `compare.py` | `compare_dumps`: tolerant comparison; also a command-line tool (stdlib only) used by `rerun.sh` |
 | `save.py` | `IncorrectRunSaver`: the `--save-incorrect` folders, `info.json`, `rerun.sh` |
 | `results.py` | result records, JSON and CSV writers |
-| `bestruns.py` | the `--save-best` / `--load-best` file |
+| `bestruns.py` | the `--save-best` / `--load-best` file (`tools/best_from_log.py` builds one from a log) |
 | `dynamic.py` | dynamic parameter searches (unused by the scripts, kept as is) |
 
 ### Extending
