@@ -23,7 +23,7 @@ bench_dir = "{root}/{path}"
 extra_sources = ["{root}/utilities/polybench.c"]  # compiled with the benchmark and the baseline
 include_dirs = ["{root}/utilities"]
 flags = "-lm -DPOLYBENCH_TIME"
-pluto_schedules = ["guided, 1", "guided, 4", "guided, 8"]
+pluto_schedules = ["static", "dynamic", "guided"]
 # kernels without a third tiled dimension: params_3d is not added
 non_3d = [
     "atax", "bicg", "mvt", "doitgen", "gesummv", "gemver", "gramschmidt",
