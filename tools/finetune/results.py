@@ -145,6 +145,8 @@ def options_dict(options: FTOptions) -> dict[str, Any]:
         "perf_nrun": options.perf_nrun,
         "perf_nmedianrun": options.perf_nmedianrun,
         "top_n": options.top_n_runs,
+        "save_best": str(options.save_best) if options.save_best else None,
+        "load_best": str(options.load_best) if options.load_best else None,
         "output_dump_baseline": [str(s) for s in options.output_dump_baseline_sources],
         "output_dump_flags": options.output_dump_extra_flags,
         "output_compare_rtol": options.output_compare_rtol,

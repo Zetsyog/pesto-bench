@@ -17,7 +17,9 @@ TOY = FIXTURES / "toy"
 CC = shutil.which(os.environ.get("CC", "")) or shutil.which("gcc") or shutil.which("cc")
 
 
-def finetune_cmd(out_dir: Path) -> list[str]:
+def finetune_cmd(
+    out_dir: Path, params: tuple[str, ...] = ("--param", "T0", "{1,2,3}")
+) -> list[str]:
     return [
         sys.executable,
         str(TOOLS / "finetune"),
@@ -25,9 +27,7 @@ def finetune_cmd(out_dir: Path) -> list[str]:
         "--compiler-bin",
         str(CC),
         "--compiler-cflags=-O1",
-        "--param",
-        "T0",
-        "{1,2,3}",
+        *params,
         "--perf-nrun",
         "3",
         "--perf-nmedianrun",
@@ -57,10 +57,10 @@ class EndToEndTest(unittest.TestCase):
     def tearDown(self):
         self._dir.cleanup()
 
-    def run_finetune(self, out_dir: Path) -> subprocess.Popen:
+    def run_finetune(self, out_dir: Path, *extra: str, **kwargs) -> subprocess.Popen:
         out_dir.mkdir(exist_ok=True)
         return subprocess.Popen(  # pylint: disable=consider-using-with
-            finetune_cmd(out_dir),
+            finetune_cmd(out_dir, **kwargs) + list(extra),
             cwd=out_dir,
             env=self.env,
             stdout=subprocess.PIPE,
@@ -138,6 +138,40 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(runs[1]["saved_to"], str(saved))
         self.assertIsNone(runs[2]["saved_to"])
         self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_save_and_load_best(self):
+        best = self.dir / "best.json"
+        proc = self.run_finetune(self.dir / "a", "--save-best", str(best))
+        output, _ = proc.communicate(timeout=120)
+        self.assertEqual(proc.returncode, 0, output)
+        saved = json.loads(best.read_text())
+        self.assertTrue(saved["complete"])
+        self.assertEqual(saved["param_names"], ["T0"])
+        self.assertEqual([r["params"] for r in saved["runs"]], [{"T0": 1}, {"T0": 2}])
+
+        # restart without the sweep and without --param
+        out = self.dir / "b"
+        proc = self.run_finetune(out, "--load-best", str(best), params=())
+        output, _ = proc.communicate(timeout=120)
+        self.assertEqual(proc.returncode, 0, output)
+        self.assertIn("skipping the sweep", output)
+        self.assertNotIn("Starting finetuning", output)
+        data = json.loads((out / "r.json").read_text())
+        self.assertEqual(data["sweep"], [])
+        self.assertEqual(data["options"]["load_best"], str(best))
+        self.assertEqual(
+            sorted(r["params"]["T0"] for r in data["perf"]), [1, 2]
+        )
+        self.assertEqual(data["best_correct"]["params"], {"T0": 2})
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+        # --param names must match the file
+        proc = self.run_finetune(
+            self.dir / "c", "--load-best", str(best), params=("--param", "T9", "{1}")
+        )
+        output, _ = proc.communicate(timeout=120)
+        self.assertNotEqual(proc.returncode, 0, output)
+        self.assertIn("do not match", output)
 
     def test_concurrent_runs(self):
         procs = {name: self.run_finetune(self.dir / name) for name in ("a", "b")}

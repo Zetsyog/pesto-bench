@@ -9,7 +9,13 @@ import subprocess
 from pathlib import Path
 from typing import Optional
 
-from .params import FTParameter, FTParameterSet, parse_param_expr
+from .params import (
+    FTParameter,
+    FTParameterList,
+    FTParameterSet,
+    FTParamInstance,
+    parse_param_expr,
+)
 
 logger = logging.getLogger("finetune")
 
@@ -23,6 +29,13 @@ class FTOptions:
         self.sources: list[Path] = []
         self.log_output: Optional[Path] = None
         self.outputs: list[Path] = []
+        self.save_best: Optional[Path] = None
+        self.load_best: Optional[Path] = None
+        # runs read from --load-best (fastest first), None without it
+        self.loaded_best_runs: Optional[
+            list[tuple[float, tuple[FTParamInstance, ...]]]
+        ] = None
+        self.loaded_best_complete: bool = True
         self.pluto_enabled: bool = False
         self.pluto_bin: Optional[Path] = None
         self.pluto_flags: list[str] = ["--tile", "--nounrolljam", "--parallel"]
@@ -86,6 +99,28 @@ class FTOptions:
             help="Write the results to PATH. The format is given by the extension: "
             ".json (everything) or .csv (one row per re-measured configuration). "
             "Can be specified multiple times.",
+        )
+
+        parser.add_argument(
+            "--save-best",
+            default=None,
+            type=Path,
+            metavar="FILE",
+            dest="save_best",
+            help="Write the --top-n best configurations of the sweep and their "
+            "sweep time to FILE (JSON), right after the sweep or when it is "
+            "interrupted. Use it with --load-best to restart without the sweep.",
+        )
+
+        parser.add_argument(
+            "--load-best",
+            default=None,
+            type=Path,
+            metavar="FILE",
+            dest="load_best",
+            help="Skip the sweep and use the configurations of FILE (written by "
+            "--save-best). --param is then optional; if given, its names must "
+            "match the file.",
         )
 
         parser.add_argument(
@@ -572,6 +607,10 @@ class FTOptions:
         if self.top_n_runs < 1:
             logger.error("--top-n must be at least 1.")
             sys.exit(1)
+
+        self.save_best = ns.save_best
+        if ns.load_best is not None:
+            self._load_best(ns.load_best)
         if ns.work_dir is not None:
             if not ns.work_dir.is_dir():
                 logger.error("Work directory '%s' does not exist.", ns.work_dir)
@@ -623,6 +662,63 @@ class FTOptions:
         if self.maxcut_instantiate and not self.gen_maxcut_script:
             logger.error("--maxcut-instantiate and --maxcut-param need --gen-maxcut.")
             sys.exit(1)
+
+    def _load_best(self, path: Path) -> None:
+        """Read --load-best and reconcile it with --param and --top-n."""
+        # imported here: bestruns imports results, which imports this module
+        from .bestruns import read_best_runs  # pylint: disable=import-outside-toplevel
+
+        try:
+            names, runs, complete = read_best_runs(path)
+        except (OSError, ValueError) as e:
+            logger.error("Cannot load best runs from '%s': %s", path, e)
+            sys.exit(1)
+        self.load_best = path
+
+        if not self.parameters:
+            # parameter declarations rebuilt from the file (headers, CSV columns)
+            values: dict[str, set[int]] = {name: set() for name in names}
+            for _, params in runs:
+                for p in params:
+                    values[p.name].add(p.value)
+            self.parameters = [
+                FTParameterList(name, sorted(values[name])) for name in names
+            ]
+        elif {p.name for p in self.parameters} != set(names):
+            logger.error(
+                "--param names (%s) do not match the parameters of '%s' (%s).",
+                ", ".join(p.name for p in self.parameters),
+                path,
+                ", ".join(names),
+            )
+            sys.exit(1)
+
+        if not complete:
+            logger.warning(
+                "'%s' was written by an interrupted sweep: its best runs may not "
+                "be the best of the whole parameter space.",
+                path,
+            )
+        if not runs:
+            logger.error("'%s' contains no run.", path)
+            sys.exit(1)
+        if len(runs) > self.top_n_runs:
+            logger.info(
+                "'%s' has %d runs, keeping the %d best (--top-n).",
+                path,
+                len(runs),
+                self.top_n_runs,
+            )
+            runs = runs[: self.top_n_runs]
+        elif len(runs) < self.top_n_runs:
+            logger.warning(
+                "'%s' has only %d runs (--top-n is %d).",
+                path,
+                len(runs),
+                self.top_n_runs,
+            )
+        self.loaded_best_runs = runs
+        self.loaded_best_complete = complete
 
     def dump(self, level: int = logging.INFO) -> None:
         """Dump the parsed options to the logger."""
@@ -684,6 +780,8 @@ class FTOptions:
             self.pluto_custom_vec_pragma,
         )
         logger.log(level, "\tTop N runs: %d", self.top_n_runs)
+        logger.log(level, "\tSave best: %s", self.save_best)
+        logger.log(level, "\tLoad best: %s", self.load_best)
         logger.log(level, "\tTimeout: %d", self.timeout)
         logger.log(level, "\tDump timeout: %d", self.dump_timeout)
         logger.log(level, "\tWork dir: %s", self.work_dir)

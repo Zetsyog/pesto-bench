@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Optional
 
+from .bestruns import write_best_runs
 from .builder import FTRunBuilder
 from .compare import compare_dumps, file_sha256
 from .dynamic import DynamicSearchMixin
@@ -220,10 +221,17 @@ class FTExperiment(DynamicSearchMixin):
             "score",
         )
         self._recording_sweep = True
+        complete = False
         try:
             self._sweep(options, param_instance_tuple_list, has_dyn_param)
+            complete = True
         finally:
             self._recording_sweep = False
+            # also on Ctrl-C: the best runs so far are kept
+            if options.save_best:
+                write_best_runs(
+                    options.save_best, self.best_runs.data, options, complete
+                )
 
     def _sweep(
         self,
@@ -472,9 +480,24 @@ class FTExperiment(DynamicSearchMixin):
         This is the main entry point for starting an experiment.
         """
 
-        # do finetuning
-        logger.info("Starting finetuning...")
-        self._finetune(options)
+        if options.loaded_best_runs is not None:
+            logger.info(
+                "Loading best runs from '%s', skipping the sweep...",
+                options.load_best,
+            )
+            for run in options.loaded_best_runs:
+                self.best_runs.insert(run)
+            if options.save_best:
+                write_best_runs(
+                    options.save_best,
+                    self.best_runs.data,
+                    options,
+                    complete=options.loaded_best_complete,
+                )
+        else:
+            # do finetuning
+            logger.info("Starting finetuning...")
+            self._finetune(options)
 
         # then re-run the best runs but multiple times to get a better average
         # allows to get a better estimate of the performance

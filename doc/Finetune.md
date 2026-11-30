@@ -277,6 +277,7 @@ Keep these unchanged, or update `gen_plot.py` at the same time.
     "pluto": {"enabled": false, "binary": null, "flags": [...], "custom_vec_pragma": null},
     "force_omp_schedule": "static", "env": {"OMP_NUM_THREADS": "32", ...},
     "timeout": 0, "dump_timeout": 0, "perf_nrun": 5, "perf_nmedianrun": 3, "top_n": 20,
+    "save_best": null, "load_best": null,
     "output_dump_baseline": [...], "output_dump_flags": [...],
     "output_compare_rtol": 1e-05, "output_compare_atol": 0.01,
     "gen_maxcut": null, "maxcut_instantiate": false, "maxcut_params": {}
@@ -325,6 +326,41 @@ One row per re-measured configuration, fastest trimmed mean first, failed ones l
 Ctrl-C (SIGINT) or `kill` (SIGTERM) stops the experiment right away. The running
 benchmark is killed, the work directories are removed, and the `-o` files are written
 with what was measured so far (`"interrupted": true`). The exit code is 130.
+
+## Restarting from the best runs
+
+The sweep is usually the long part. `--save-best FILE` writes the `--top-n` best
+configurations of the sweep to FILE (JSON) as soon as the sweep ends, or when it is
+interrupted. `--load-best FILE` then skips the sweep: those configurations go straight
+to re-measurement and the correctness check, which run as usual with the current options
+(`--perf-nrun`, tolerances, baseline, ...).
+
+```bash
+python3 tools/finetune ... --param T0 "[8,256,pow2]" --save-best best.json
+# later, without the sweep; --param can be left out
+python3 tools/finetune ... --load-best best.json --perf-nrun 10
+```
+
+```jsonc
+{
+  "version": 1,
+  "complete": true,               // false if the sweep was interrupted
+  "options": {...},               // options of the run that wrote it, as in the JSON results
+  "param_names": ["T0"],
+  "runs": [                       // fastest first
+    {"params": {"T0": 32}, "time": 0.0031}   // time of the single sweep run, in seconds
+  ]
+}
+```
+
+- Without `--param`, the parameter names come from the file. With `--param`, its names
+  must be the same as in the file, otherwise finetune exits with an error.
+- If the file has more runs than `--top-n`, only the `--top-n` best are used.
+- A file from an interrupted sweep (`"complete": false`) is accepted, with a warning.
+- The sources, compiler and flags are taken from the command line, not from the file:
+  give the same ones as for the original run.
+- In the JSON results of a restarted run, `sweep` is empty and `options.load_best` gives
+  the file.
 
 ## Options reference
 
@@ -454,6 +490,8 @@ python3 tools/finetune "$U/polybench.c" "$G/gemm.pesto.c" -I "$U" \
 |---|---|
 | `--log-file FILE` | append the log to FILE (it is also printed on stderr) |
 | `-o, --output FILE` | write the results to FILE; `.json` or `.csv`, repeatable |
+| `--save-best FILE` | write the best configurations of the sweep to FILE; see [Restarting from the best runs](#restarting-from-the-best-runs) |
+| `--load-best FILE` | skip the sweep and use the configurations of FILE |
 
 ## For maintainers
 
@@ -475,6 +513,7 @@ The code is in the [tools/finetune/](../tools/finetune/) package:
 | `compare.py` | `compare_dumps`: tolerant comparison; also a command-line tool (stdlib only) used by `rerun.sh` |
 | `save.py` | `IncorrectRunSaver`: the `--save-incorrect` folders, `info.json`, `rerun.sh` |
 | `results.py` | result records, JSON and CSV writers |
+| `bestruns.py` | the `--save-best` / `--load-best` file |
 | `dynamic.py` | dynamic parameter searches (unused by the scripts, kept as is) |
 
 ### Extending
