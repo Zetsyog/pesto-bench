@@ -65,6 +65,9 @@ class FTRun:
         # Removed by cleanup().
         self.workdir: Optional[Path] = None
 
+        # (step name, argv) of the commands that built the binary
+        self.build_commands: list[tuple[str, list[str]]] = []
+
         # Called by log_result(). Used by FTExperiment to record sweep results.
         self.on_result: Optional[Callable[["FTRun"], None]] = None
 

@@ -3,16 +3,18 @@
 Each step takes the current sources and returns the new ones, or None on failure.
 """
 
-import ast
 import logging
-import operator
 import re
-import shlex
 import subprocess
 
 from pathlib import Path
 from typing import NamedTuple, Optional
 
+from .maxcut import (
+    MaxcutDomainError,
+    extract_maxcut_command,
+    resolve_domain,
+)
 from .params import FTParamInstance
 
 logger = logging.getLogger("finetune")
@@ -23,6 +25,8 @@ class FTBuildContext(NamedTuple):
 
     workdir: Path  # every step writes its files here
     source_dirs: list[Path]  # directories of the original sources, for quoted includes
+    # (step name, argv) of every external command run, in order; filled by the steps
+    commands: list[tuple[str, list[str]]] = []
 
 
 _OMP_LOOP_PRAGMA = re.compile(r"^\s*#\s*pragma\s+omp\b.*\bfor\b")
@@ -46,98 +50,6 @@ def add_omp_schedule(line: str, schedule: str) -> str:
     if continuation:
         body += " \\"
     return body + newline
-
-
-_ARITH_OPS = {
-    ast.Add: operator.add,
-    ast.Sub: operator.sub,
-    ast.Mult: operator.mul,
-    ast.FloorDiv: operator.floordiv,
-    ast.Div: operator.floordiv,  # shell arithmetic is integer
-    ast.Mod: operator.mod,
-}
-
-
-def eval_shell_arith(expr: str, values: dict[str, int]) -> int:
-    """Evaluate a shell $(( )) integer expression over parameter values."""
-
-    def ev(node: ast.AST) -> int:
-        if isinstance(node, ast.Expression):
-            return ev(node.body)
-        if isinstance(node, ast.Constant) and isinstance(node.value, int):
-            return node.value
-        if isinstance(node, ast.Name):
-            name = node.id
-            if name not in values:
-                raise KeyError(name)
-            return values[name]
-        if isinstance(node, ast.BinOp) and type(node.op) in _ARITH_OPS:
-            return _ARITH_OPS[type(node.op)](ev(node.left), ev(node.right))
-        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
-            v = ev(node.operand)
-            return -v if isinstance(node.op, ast.USub) else v
-        raise ValueError(f"unsupported expression: {expr}")
-
-    # shell variables may be written $NAME inside $(( ))
-    try:
-        tree = ast.parse(expr.replace("$", ""), mode="eval")
-    except SyntaxError as e:
-        raise ValueError(f"invalid expression: {expr}") from e
-    return ev(tree)
-
-
-def substitute_shell_vars(text: str, values: dict[str, int]) -> str:
-    """Replace $((expr)), ${NAME} and $NAME by their value.
-
-    Raises KeyError with the name of a parameter that has no value.
-    """
-    text = re.sub(
-        r"\$\(\((.*?)\)\)", lambda m: str(eval_shell_arith(m.group(1), values)), text
-    )
-
-    def var(m: re.Match) -> str:
-        name = m.group(1) or m.group(2)
-        if name not in values:
-            raise KeyError(name)
-        return str(values[name])
-
-    return re.sub(r"\$\{(\w+)\}|\$(\w+)", var, text)
-
-
-def extract_maxcut_command(
-    text: str, values: dict[str, int], script: Path, out: Path
-) -> Optional[list[str]]:
-    """Build the gen_maxcut.py command documented in a Pesto-generated source.
-
-    Pesto (TpzTiling) writes a comment block starting with
-    `python3 gen_maxcut.py \\` and ending at the next line starting with `*`.
-    Shell variables and $(( )) expressions are replaced with parameter values,
-    `gen_maxcut.py` with `script`, and the `--out` argument with `out`.
-    Returns None if the text has no such command. Raises KeyError if a
-    referenced parameter has no value.
-    """
-    lines = text.splitlines(keepends=True)
-    start = next(
-        (i for i, line in enumerate(lines) if "python3 gen_maxcut.py " in line), None
-    )
-    if start is None:
-        return None
-    cmd_str = ""
-    for line in lines[start:]:
-        if cmd_str and line.strip().startswith("*"):
-            break
-        cmd_str += line
-
-    cmd = shlex.split(substitute_shell_vars(cmd_str, values))
-    # remove empty strings and line-continuation backslashes
-    cmd = [c for c in cmd if c.strip() and c != "\\"]
-
-    for i, c in enumerate(cmd):
-        if c == "gen_maxcut.py":
-            cmd[i] = str(script.absolute())
-        if c == "--out" and i + 1 < len(cmd):
-            cmd[i + 1] = str(out)
-    return cmd
 
 
 class FTTransformSourceBundle(NamedTuple):
@@ -205,6 +117,7 @@ class FTRunBuilderStepCompile(FTRunBuilderTransform):
 
         output = sources[-1].parent / (sources[-1].stem + ".bin")
         cmd = self._build_compile_cmd(sources, output, ctx.source_dirs)
+        ctx.commands.append(("compile", cmd))
         try:
             result = subprocess.run(
                 cmd,
@@ -302,6 +215,7 @@ class FTRunBuilderStepPluto(FTRunBuilderTransform):
                         f.write(f"{size}\n")
 
             # call pluto
+            ctx.commands.append(("pluto", pluto_cmd))
             res = subprocess.run(
                 pluto_cmd,
                 stdout=subprocess.PIPE,
@@ -461,9 +375,19 @@ class FTRunBuilderStepGenMaxcut(FTRunBuilderTransform):
     def __init__(
         self,
         gen_maxcut_script: Path,
+        instantiate: bool = False,
+        explicit_values: Optional[dict[str, int]] = None,
+        probe_compile: Optional[tuple[Path, list[str], list[str]]] = None,
     ):
+        """instantiate: replace the parametric domain by its instance.
+        explicit_values: --maxcut-param values. probe_compile: (compiler, cflags,
+        extra flags) used to read the other parameters from the benchmark macros.
+        """
         super().__init__()
         self._gen_maxcut_script = gen_maxcut_script
+        self._instantiate = instantiate
+        self._explicit = explicit_values or {}
+        self._probe_compile = probe_compile
 
     def apply(
         self,
@@ -499,6 +423,16 @@ class FTRunBuilderStepGenMaxcut(FTRunBuilderTransform):
             if cmd is None:
                 continue
 
+            if self._instantiate:
+                try:
+                    cmd = resolve_domain(
+                        cmd, self._explicit, self._probe(text, params, ctx)
+                    )
+                except MaxcutDomainError as e:
+                    logger.error("gen_maxcut domain of '%s': %s", src, e)
+                    return None
+
+            ctx.commands.append(("gen_maxcut", cmd))
             proc = subprocess.run(
                 cmd,
                 stdout=subprocess.PIPE,
@@ -518,3 +452,17 @@ class FTRunBuilderStepGenMaxcut(FTRunBuilderTransform):
             output_bundle.generated_files.append(out)
             logger.debug("Generated maxcut header file '%s' from '%s'.", out, src)
         return output_bundle
+
+    def _probe(
+        self, text: str, params: tuple[FTParamInstance, ...], ctx: FTBuildContext
+    ) -> Optional[tuple[str, list[str], Path]]:
+        """Arguments of probe_macro_values: the benchmark compile command."""
+        if self._probe_compile is None:
+            return None
+        compiler, cflags, extra = self._probe_compile
+        cmd = [str(compiler), *cflags]
+        for d in ctx.source_dirs:
+            cmd.extend(["-iquote", str(d)])
+        cmd.extend(extra)
+        cmd.extend(f"-D{p.name}={p.value}" for p in params)
+        return text, cmd, ctx.workdir

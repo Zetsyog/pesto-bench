@@ -35,6 +35,8 @@ def finetune_cmd(out_dir: Path) -> list[str]:
         "--output-dump-baseline",
         str(TOY / "toy_ref.c"),
         "--output-dump-flags=-DDUMP",
+        "--save-incorrect",
+        str(out_dir / "incorrect"),
         "-o",
         str(out_dir / "r.json"),
         "-o",
@@ -97,6 +99,44 @@ class EndToEndTest(unittest.TestCase):
 
         # nothing written next to the sources, no work dir left
         self.assertEqual(sorted(p.name for p in TOY.iterdir()), self.fixture_files)
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_saved_incorrect_run(self):
+        out = self.dir / "a"
+        proc = self.run_finetune(out)
+        output, _ = proc.communicate(timeout=120)
+        self.assertEqual(proc.returncode, 0, output)
+
+        experiments = list((out / "incorrect").iterdir())
+        self.assertEqual(len(experiments), 1)
+        exp = experiments[0]
+        self.assertTrue(exp.name.endswith("_toy"))
+        self.assertTrue((exp / "baseline" / "baseline.dump.gz").is_file())
+        self.assertTrue((exp / "baseline" / "toy_ref.bin").is_file())
+        # only the incorrect configuration is saved
+        self.assertEqual(sorted(p.name for p in exp.iterdir()), ["T0=1", "baseline"])
+
+        saved = exp / "T0=1"
+        for name in ("toy.c", "toy.bin", "output.dump.gz", "info.json", "rerun.sh"):
+            self.assertTrue((saved / name).is_file(), name)
+        info = json.loads((saved / "info.json").read_text())
+        self.assertEqual(info["params"], {"T0": 1})
+        self.assertEqual(info["comparison"]["n_mismatches"], 1)
+        self.assertEqual(info["mismatches"][0]["got"], "8.50")
+        self.assertEqual([c["step"] for c in info["commands"]], ["compile", "run"])
+        self.assertTrue(all(str(saved) in c["argv"][-1] or c["step"] == "compile"
+                            for c in info["commands"]))
+
+        rerun = subprocess.run(
+            [str(saved / "rerun.sh")], capture_output=True, text=True, check=False
+        )
+        self.assertEqual(rerun.returncode, 1, rerun.stdout + rerun.stderr)
+        self.assertIn("1 mismatches", rerun.stdout)
+
+        data = json.loads((out / "r.json").read_text())
+        runs = {r["params"]["T0"]: r for r in data["comparison"]["runs"]}
+        self.assertEqual(runs[1]["saved_to"], str(saved))
+        self.assertIsNone(runs[2]["saved_to"])
         self.assertEqual(list(self.tmp.iterdir()), [])
 
     def test_concurrent_runs(self):

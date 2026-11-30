@@ -53,7 +53,7 @@ for benchmark in "${ALL_BENCHMARKS[@]}"; do
         --output-dump-baseline "${POLYBENCH_DIR}/utilities/polybench.c" "${orig_src}"
         "--compiler-extra-flags=${EXTRA_FLAGS}"
         --env "${ENV_FILE}"
-        --save-incorrect-sources "${FAILURE_DIR}"
+        --save-incorrect "${FAILURE_DIR}"
         --param DIV0 "[2,256,pow2]"
         --param DIV2 "[4,512,pow2]"
         --param D1_MIN_VOL "dyn[min,1]"

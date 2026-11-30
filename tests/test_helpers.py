@@ -16,8 +16,6 @@ from finetune.transforms import (
     FTRunBuilderInsertIncludes,
     FTTransformSourceBundle,
     add_omp_schedule,
-    extract_maxcut_command,
-    substitute_shell_vars,
 )
 
 
@@ -121,76 +119,6 @@ class InsertIncludesTest(unittest.TestCase):
             text = out.sources[0].read_text()
             self.assertEqual(text.count("math.h"), 1)
             self.assertTrue(text.startswith("#include <omp.h>\n"))
-
-
-# What Pesto's TpzTiling emits (lib/src/pass/TpzTiling.cpp)
-PESTO_COMMENT = """/* max_cut_volume() comes from maxcut.h.
- * Regenerate it for THIS transformed domain (set --t to your DIV0 value):
-    python3 gen_maxcut.py \\
-      --domain "[N] -> { [t2, t4] : 0 <= t2 < N and 0 <= t4 < N }" \\
-      --t {T} \\
-      --f1 0 \\
-      --func max_cut_volume \\
-      --out maxcut.h
- * The --f1 above is min(x1) on this domain; it changes with the domain.
- */
-int main(void) { return 0; }
-"""
-
-
-class MaxcutCommandTest(unittest.TestCase):
-    script = Path("/opt/gen_maxcut.py")
-    out = Path("/work/maxcut.h")
-
-    def extract(self, t_arg, **values):
-        return extract_maxcut_command(
-            PESTO_COMMENT.replace("{T}", t_arg), values, self.script, self.out
-        )
-
-    def test_plain_variable(self):
-        cmd = self.extract("$DIV0", DIV0=16)
-        self.assertEqual(
-            cmd,
-            [
-                "python3",
-                "/opt/gen_maxcut.py",
-                "--domain",
-                "[N] -> { [t2, t4] : 0 <= t2 < N and 0 <= t4 < N }",
-                "--t",
-                "16",
-                "--f1",
-                "0",
-                "--func",
-                "max_cut_volume",
-                "--out",
-                "/work/maxcut.h",
-            ],
-        )
-
-    def test_arithmetic(self):
-        cmd = self.extract("$((DIV0 * 2))", DIV0=16)
-        self.assertEqual(cmd[cmd.index("--t") + 1], "32")
-
-    def test_other_parameter_name(self):
-        cmd = self.extract("$((H + 1))", H=7)
-        self.assertEqual(cmd[cmd.index("--t") + 1], "8")
-
-    def test_missing_parameter(self):
-        with self.assertRaises(KeyError):
-            self.extract("$DIV0", T0=16)
-
-    def test_no_command(self):
-        self.assertIsNone(
-            extract_maxcut_command("int main(void){}", {}, self.script, self.out)
-        )
-
-    def test_substitution_forms(self):
-        self.assertEqual(
-            substitute_shell_vars("$A ${B} $((A*B-1)) $((10/3))", {"A": 2, "B": 5}),
-            "2 5 9 3",
-        )
-        with self.assertRaises(ValueError):
-            substitute_shell_vars("$((__import__('os')))", {})
 
 
 if __name__ == "__main__":

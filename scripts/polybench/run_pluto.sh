@@ -57,7 +57,7 @@ for benchmark in "${ALL_BENCHMARKS[@]}"; do
             --compiler-extra-flags="${EXTRA_FLAGS}"
             --env "$ENV_FILE"
             --force-omp-schedule "$schedule"
-            --save-incorrect-sources "${FAILURE_DIR}/$schedule/"
+            --save-incorrect "${FAILURE_DIR}/$schedule/"
             --param T0 "[4,512,pow2]"
             --param T1 "[4,512,pow2]"
             --param T2 "[4,512,pow2]"

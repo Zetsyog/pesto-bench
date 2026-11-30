@@ -143,7 +143,7 @@ class FTRunBuilder:
             return self._failed_run(workdir, "cannot copy sources")
 
         source_dirs = list(dict.fromkeys(src.parent for src in self._sources))
-        ctx = FTBuildContext(workdir=workdir, source_dirs=source_dirs)
+        ctx = FTBuildContext(workdir=workdir, source_dirs=source_dirs, commands=[])
 
         for transform in self._transforms:
             output_bundle = transform.apply(
@@ -160,7 +160,7 @@ class FTRunBuilder:
                     "Transformation step '%s' failed.", transform.__class__.__name__
                 )
                 return self._failed_run(
-                    workdir, f"{transform.__class__.__name__} failed"
+                    workdir, f"{transform.__class__.__name__} failed", ctx
                 )
             sources = output_bundle.sources
             cleanup_files.extend(output_bundle.cleanup_files)
@@ -173,17 +173,22 @@ class FTRunBuilder:
                 len(sources),
                 sources,
             )
-            return self._failed_run(workdir, "no single binary")
+            return self._failed_run(workdir, "no single binary", ctx)
 
         ftrun = FTRun(
             params=self._params,
             command=[str(sources[0].absolute())],
         )
         ftrun.workdir = workdir
+        ftrun.build_commands = ctx.commands
         return ftrun
 
-    def _failed_run(self, workdir: Path, reason: str) -> FTRun:
+    def _failed_run(
+        self, workdir: Path, reason: str, ctx: Optional[FTBuildContext] = None
+    ) -> FTRun:
         ftrun = FTRun(params=self._params, command=[])
         ftrun.workdir = workdir
         ftrun.build_error = f"Build failed: {reason}"
+        if ctx is not None:
+            ftrun.build_commands = ctx.commands
         return ftrun

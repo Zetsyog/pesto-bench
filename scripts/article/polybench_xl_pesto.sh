@@ -48,7 +48,7 @@ non3dKernels=(
     "stencils/jacobi-1d"
 )
 
-FINETUNE_BIN="./tools/finetune.py"
+FINETUNE_BIN="./tools/finetune"
 
 if [ -z "$POLYBENCH_DIR" ]; then
     echo "Please set POLYBENCH_DIR environment variable to point to the PolyBench directory."
@@ -106,7 +106,7 @@ for benchmark in "${ALL_BENCHMARKS[@]}"; do
         --output-dump-baseline "${POLYBENCH_DIR}/utilities/polybench.c" "${orig_src}"
         --compiler-extra-flags="${EXTRA_FLAGS}"
         --env "$ENV_FILE"
-        --save-incorrect-sources "${FAILURE_DIR}"
+        --save-incorrect "${FAILURE_DIR}"
         --perf-nrun 40
         --perf-nmedianrun 20
         --timeout 3
