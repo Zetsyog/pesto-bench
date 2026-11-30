@@ -4,7 +4,9 @@ Scripts to benchmark [Pesto](https://gitlab.inria.fr/crossett/pesto) against
 [Pluto](https://github.com/bondhugula/pluto) on two benchmark suites:
 
 - [PolyBench/C 4.2.1](https://sourceforge.net/projects/polybench/), unmodified
-  except for the extra `XL2`–`XL6` datasets (see below);
+  except for the extra `XL2`–`XL6` datasets (see below) and a patch that lets
+  cholesky and lu read their input matrix from a file (see
+  [Article experiments](#article-experiments));
 - [NPDP_Bench](https://github.com/Zetsyog/NPDP_Bench), non-serial polyadic
   dynamic programming kernels.
 
@@ -42,7 +44,8 @@ NPDP_Bench commit) are at the top of `scripts/fetch_deps.sh`.
 | `configuration_files/polybench/`, `configuration_files/NPDP/` | Pesto configuration files |
 | `scripts/sync_configs.sh` | syncs the handtuned NPDP/PolyBench configs from Pesto's tests (`pesto/test/regression/pipelines/handtuned/`); run by `fetch_deps.sh`. The `default-*`, `lu-atiling`, `lu-hybrid` and `doitgen-atiling` PolyBench configs are local-only |
 | `env/` | OpenMP environments for the runs (`OMP_NUM_THREADS`, `OMP_PLACES`, ...) |
-| `patches/` | patches applied to Pluto when it is built |
+| `patches/` | patches applied to Pluto when it is built, and to PolyBench when it is fetched |
+| `experiments/article.toml`, `scripts/article/run.py` | the article experiments: one config, one runner ([doc](doc/Experiments.md)) |
 | `polybench_data.json` | PolyBench dataset sizes and FLOP counts (used by `gen_plot.py`) |
 
 ## PolyBench
@@ -169,6 +172,28 @@ scripts/npdp/run_pluto.sh            # finetune Pluto tile sizes
 Runs use `-DN=2000 -DNPDP_TIME`. Correctness is checked against the original
 program with `-DNPDP_DUMP` and a fixed seed (`-DNPDP_RSEED=42`), compiled with
 `-ffp-contract=off` as NPDP_Bench requires.
+
+## Article experiments
+
+All the article experiments (PolyBench and NPDP, Pesto and Pluto, two dataset
+sizes each) are described in `experiments/article.toml` and launched by
+`scripts/article/run.py` ([doc](doc/Experiments.md)):
+
+```bash
+source sourceme
+scripts/article/run.py --list                              # what would run
+scripts/article/run.py                                     # everything
+scripts/article/run.py -e polybench-pluto -b gemm -z xl2   # one quick rerun
+scripts/article/run.py -s npdp -b mcm --dry-run            # print the commands
+```
+
+Results go to `results/article/<date>/<suite>/<size>/<experiment>/` (a log and a
+JSON per run) and incorrect runs to `failure/article/<date>/...`.
+
+cholesky and lu read their input matrix from `dataset/cholesky_{xl,2xl}.bin`
+(or `$PB_DATASET_DIR`) to skip their slow initialization. Generate the files
+once with `scripts/polybench/gen_input_files.sh`, or copy them from another
+machine.
 
 ## Results
 

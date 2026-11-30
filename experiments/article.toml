@@ -1,0 +1,179 @@
+# Article experiments, run by scripts/article/run.py. See doc/Experiments.md.
+#
+# Settings are layered, lowest to highest priority:
+#   [defaults] < [suite.S] < [suite.S.sizes.Z] < [suite.S.bench.B]
+#              < [experiment.E] < [experiment.E.bench.B]
+# Any value can be per size: { xl = ..., xl2 = ... }.
+# Placeholders: {bench} {path} {size} {N} {datasets} {root}.
+
+[defaults]
+env = "env/omp32.env"
+cflags = "-march=native -O3 -fopenmp"
+perf_nrun = 40
+perf_nmedianrun = 20
+results_dir = "results/article"   # + /<date>/<suite>/<size>/<experiment>/<bench>[_<schedule>].{log,json}
+failures_dir = "failure/article"  # --save-incorrect, same sub-directories
+pluto_vec_pragma = "#pragma GCC ivdep"
+
+# ---------------------------------------------------------------- suites
+
+[suite.polybench]
+root = "$POLYBENCH_DIR"
+bench_dir = "{root}/{path}"
+extra_sources = ["{root}/utilities/polybench.c"]  # compiled with the benchmark and the baseline
+include_dirs = ["{root}/utilities"]
+flags = "-lm -DPOLYBENCH_TIME"
+pluto_schedules = ["guided, 1", "guided, 4", "guided, 8"]
+# kernels without a third tiled dimension: params_3d is not added
+non_3d = [
+    "atax", "bicg", "mvt", "doitgen", "gesummv", "gemver", "gramschmidt",
+    "lu", "nussinov", "adi", "jacobi-1d",
+]
+
+[suite.polybench.sizes.xl]
+flags = "-DEXTRALARGE_DATASET"
+
+[suite.polybench.sizes.xl2]
+flags = "-DXL2_DATASET"
+
+# cholesky and lu: read the input matrix instead of the slow init_array
+# (patches/polybench_init_from_data_file.patch). Generate the files with
+# scripts/polybench/gen_input_files.sh, or copy them to dataset/ ($PB_DATASET_DIR).
+# lu has the same N and init as cholesky, so it reads the same files.
+[suite.polybench.bench.cholesky]
+flags = { xl = "-DREAD_FROM_INPUT_FILE={datasets}/cholesky_xl.bin", xl2 = "-DREAD_FROM_INPUT_FILE={datasets}/cholesky_2xl.bin" }
+
+[suite.polybench.bench.lu]
+flags = { xl = "-DREAD_FROM_INPUT_FILE={datasets}/cholesky_xl.bin", xl2 = "-DREAD_FROM_INPUT_FILE={datasets}/cholesky_2xl.bin" }
+
+[suite.npdp]
+root = "$NPDP_DIR"
+bench_dir = "{root}/{path}"
+include_dirs = ["{root}/include"]
+dump_flags = "-DNPDP_DUMP"
+flags = "-lm -DNPDP_TIME -DNPDP_RSEED=42 -DNPDP_FLUSH_CACHE -DN={N}"
+pluto_schedules = ["static", "dynamic", "guided"]
+small = ["knuth", "mcm", "nussinov"]  # use N_small
+# gen_maxcut domain parameters (n = N, l = NPDP_MIN_LOOP)
+maxcut_params = { n = "{N}", l = "0" }
+
+[suite.npdp.sizes.l]
+N = 2000
+N_small = 4000
+
+[suite.npdp.sizes.xl]
+N = 4000
+N_small = 8000
+
+# ---------------------------------------------------------------- experiments
+
+[experiment.polybench-pesto]
+suite = "polybench"
+tool = "pesto"
+source = "{bench}.hybrid.c"
+timeout = { xl = 3, xl2 = 5 }
+benchmarks = [
+    "datamining/correlation",
+    "datamining/covariance",
+    "linear-algebra/blas/gemm",
+    "linear-algebra/blas/gemver",
+    "linear-algebra/blas/gesummv",
+    "linear-algebra/blas/symm",
+    "linear-algebra/blas/syr2k",
+    "linear-algebra/blas/syrk",
+    "linear-algebra/blas/trmm",
+    "linear-algebra/kernels/2mm",
+    "linear-algebra/kernels/3mm",
+    "linear-algebra/kernels/atax",
+    "linear-algebra/kernels/bicg",
+    "linear-algebra/kernels/doitgen",
+    "linear-algebra/kernels/mvt",
+    "linear-algebra/solvers/gramschmidt",
+    "medley/deriche",
+    "stencils/adi",
+]
+params = { DIV0 = "{64,96,128}", DIV1 = "[8,512,pow2]" }
+params_3d = { DIV2 = "[2,512,pow2]" }
+
+[experiment.polybench-pesto-tpz]
+suite = "polybench"
+tool = "pesto"
+source = { xl = "{bench}.tpz.c", xl2 = "{bench}.tpz.xl2.c" }
+timeout = { xl = 3, xl2 = 6 }
+gen_maxcut = true
+benchmarks = [
+    "stencils/adi",
+    "stencils/fdtd-2d",
+    "stencils/heat-3d",
+    "stencils/jacobi-1d",
+    "stencils/jacobi-2d",
+    "stencils/seidel-2d",
+    "linear-algebra/blas/symm",
+    "linear-algebra/solvers/cholesky",
+    "linear-algebra/solvers/lu",
+    "linear-algebra/solvers/trisolv",
+    "medley/nussinov",
+]
+params = { DIV0 = "[2,64,pow2]", DIV1 = "[8,128,pow2]", DIV2 = "[4,256,pow2]" }
+
+[experiment.polybench-pesto-tpz.bench.heat-3d]
+params = { DIV3 = "[4,128,pow2]" }
+
+[experiment.polybench-pluto]
+suite = "polybench"
+tool = "pluto"
+timeout = 10
+pluto_flags = "--tile --parallel --nounroll --prevector"
+benchmarks = [
+    "datamining/correlation",
+    "datamining/covariance",
+    "linear-algebra/blas/gemm",
+    "linear-algebra/blas/gemver",
+    "linear-algebra/blas/gesummv",
+    "linear-algebra/blas/symm",
+    "linear-algebra/blas/syr2k",
+    "linear-algebra/blas/syrk",
+    "linear-algebra/blas/trmm",
+    "linear-algebra/kernels/2mm",
+    "linear-algebra/kernels/3mm",
+    "linear-algebra/kernels/atax",
+    "linear-algebra/kernels/bicg",
+    "linear-algebra/kernels/doitgen",
+    "linear-algebra/kernels/mvt",
+    "linear-algebra/solvers/cholesky",
+    "linear-algebra/solvers/gramschmidt",
+    "linear-algebra/solvers/lu",
+    "linear-algebra/solvers/trisolv",
+    "medley/deriche",
+    "medley/nussinov",
+    "stencils/adi",
+    "stencils/fdtd-2d",
+    "stencils/heat-3d",
+    "stencils/jacobi-1d",
+    "stencils/jacobi-2d",
+    "stencils/seidel-2d",
+]
+params = { T0 = "[8,512,pow2]", T1 = "[8,512,pow2]" }
+params_3d = { T2 = "[4,512,pow2]" }
+
+[experiment.polybench-pluto.bench.heat-3d]
+pluto_flags_extra = "--nocloogbacktrack"
+params = { T3 = "[8,512,pow2]" }
+
+[experiment.npdp-pesto]
+suite = "npdp"
+tool = "pesto"
+source = { l = "{bench}.pesto.c", xl = "{bench}.pesto.xl2.c" }
+timeout = { l = 5, xl = 7 }
+gen_maxcut = true
+benchmarks = ["counting", "counting_im", "mcm", "knuth", "triang", "nussinov", "mcc", "nw", "sw"]
+params.l = { DIV0 = "[2,128,pow2]", DIV1 = "[8,256,pow2]", DIV2 = "[16,1024,pow2]" }
+params.xl = { DIV0 = "[2,512,pow2]", DIV1 = "[8,512,pow2]", DIV2 = "[2,512,pow2]" }
+
+[experiment.npdp-pluto]
+suite = "npdp"
+tool = "pluto"
+timeout = { l = 3, xl = 7 }
+pluto_flags = "--tile --parallel --diamond-tile --nounroll --prevector"
+benchmarks = ["counting", "counting_im", "mcm", "knuth", "triang", "nussinov", "mcc", "nw", "sw"]
+params = { T0 = "[2,512,pow2]", T1 = "[2,512,pow2]", T2 = "[2,512,pow2]" }

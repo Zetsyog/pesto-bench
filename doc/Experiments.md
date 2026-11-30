@@ -1,0 +1,229 @@
+# Article experiments
+
+The article experiments are one config file, [experiments/article.toml](../experiments/article.toml),
+and one runner, [scripts/article/run.py](../scripts/article/run.py). The runner expands the
+config into finetune runs (experiment × dataset size × benchmark × OpenMP schedule) and
+runs them one after another. See [Finetune.md](Finetune.md) for what each run does.
+
+- [Running](#running)
+- [Outputs](#outputs)
+- [The config](#the-config)
+- [Settings and layering](#settings-and-layering)
+- [Input files for cholesky and lu](#input-files-for-cholesky-and-lu)
+- [Recipes](#recipes)
+
+## Running
+
+```bash
+source sourceme          # POLYBENCH_DIR, NPDP_DIR, PLUTO_BIN, ...
+scripts/article/run.py [FILTERS] [OPTIONS] [-- FINETUNE OPTIONS]
+```
+
+With no filter, everything runs: every experiment, both sizes of its suite, all its
+benchmarks and, for Pluto, all the suite's schedules. Filters narrow it down; each can be
+repeated:
+
+| filter | selects | example |
+|---|---|---|
+| `-s, --suite` | a suite | `-s npdp` |
+| `-e, --experiment` | an experiment | `-e polybench-pluto` |
+| `-b, --bench` | a benchmark, by name or path | `-b gemm`, `-b linear-algebra/blas/gemm` |
+| `-z, --size` | a dataset size | `-z xl2` |
+| `--schedule` | a Pluto OpenMP schedule | `--schedule "guided, 4"` |
+
+An unknown name is an error that lists the valid ones.
+
+| option | |
+|---|---|
+| `-l, --list` | list the selected runs (`-v`: with the merged settings of each run) |
+| `-n, --dry-run` | print the finetune commands, run nothing; reports missing sources and input files |
+| `--skip-done` | skip runs whose JSON result already exists for `--date` (to resume a batch) |
+| `--date D` | date part of the output directories (default: today) |
+| `-c, --config FILE` | another config (default `experiments/article.toml`) |
+| `-- ARGS` | appended to every finetune command, e.g. `-- --top-n 5 --timeout 20` |
+
+Environment: `POLYBENCH_DIR` / `NPDP_DIR` for the suites that are selected,
+`PLUTO_BIN` for Pluto runs, `CC` (default `gcc`), and `PB_DATASET_DIR` (see
+[Input files](#input-files-for-cholesky-and-lu)).
+
+Behavior:
+
+- A run whose source file doesn't exist (e.g. a Pesto source that wasn't generated) is
+  **skipped**.
+- A run whose input file is missing **fails** without starting finetune.
+- A run that fails doesn't stop the batch.
+- Ctrl-C stops the batch. finetune writes the partial results of the current run.
+- At the end, a summary gives one line per run, with its best correct configuration and
+  trimmed mean, or why it failed.
+- The exit code is 1 if a run failed, found no correct configuration, or was
+  interrupted.
+
+## Outputs
+
+```text
+results/article/<date>/<suite>/<size>/<experiment>/<bench>[_<schedule>].log   finetune log
+                                                     .../<bench>[_<schedule>].json  finetune results (-o)
+failure/article/<date>/<suite>/<size>/<experiment>/                           --save-incorrect
+```
+
+The schedule part is the schedule with non-alphanumerics replaced: `guided, 4` →
+`guided_4`. Running the same run twice on the same day appends to its log (finetune's `--log-file`)
+and overwrites its JSON. The
+directories are set by `results_dir` and `failures_dir` in `[defaults]`, relative to the
+repository root.
+
+## The config
+
+```toml
+[defaults]                       # settings shared by every run
+[suite.<suite>]                  # how to find and build the benchmarks of a suite
+[suite.<suite>.sizes.<size>]     # one table per dataset size
+[suite.<suite>.bench.<bench>]    # settings for one benchmark, in every experiment of the suite
+[experiment.<name>]              # one experiment: a suite, a tool, benchmarks, parameters
+[experiment.<name>.bench.<bench>]  # settings for one benchmark in this experiment
+```
+
+### Suite keys
+
+| key | meaning |
+|---|---|
+| `root` | root directory, usually an environment variable: `"$POLYBENCH_DIR"` |
+| `bench_dir` | directory of a benchmark, default `"{root}/{path}"` |
+| `extra_sources` | sources compiled with every benchmark and baseline (`polybench.c`) |
+| `include_dirs` | `-I` directories |
+| `dump_flags` | `--output-dump-flags` (finetune's default is PolyBench's) |
+| `pluto_schedules` | OpenMP schedules of the Pluto experiments of this suite |
+| `non_3d` | benchmarks that don't get the experiment's `params_3d` |
+| `small` | NPDP: benchmarks that use the size's `N_small` instead of `N` |
+| `sizes.<size>` | settings of the size; NPDP sizes also define `N` and `N_small` |
+
+### Experiment keys
+
+| key | meaning |
+|---|---|
+| `suite`, `tool` | the suite, and `pesto` or `pluto` |
+| `benchmarks` | benchmark paths relative to the suite root (`linear-algebra/blas/gemm`, `nw`) |
+| `params_3d` | parameters added to the benchmarks that are not in the suite's `non_3d` |
+
+A benchmark `B` at path `P` is built from `<bench_dir>/<source>` (default `{bench}.c`) and
+compared with `<bench_dir>/B.c`, both with the suite's `extra_sources`.
+
+## Settings and layering
+
+These keys can appear in any settings table. Lowest to highest priority:
+`[defaults]` < `[suite.S]` < `[suite.S.sizes.Z]` < `[suite.S.bench.B]` <
+`[experiment.E]` < (`params_3d`) < `[experiment.E.bench.B]`.
+
+| key | merge | finetune option |
+|---|---|---|
+| `flags` | appended | `--compiler-extra-flags` (also used for the baseline) |
+| `cflags` | replaced | `--compiler-cflags` |
+| `params` | merged by name; `""` removes a parameter | `--param NAME EXPR` |
+| `timeout`, `perf_nrun`, `perf_nmedianrun` | replaced | `--timeout`, `--perf-nrun`, `--perf-nmedianrun` |
+| `source` | replaced | the source file name |
+| `env` | replaced | `--env` (relative to the repository root) |
+| `schedules` | replaced | the OpenMP schedules (`--force-omp-schedule`); default: the suite's `pluto_schedules` for Pluto, none for Pesto |
+| `pluto_flags` | replaced | `--pluto-flags` |
+| `pluto_flags_extra` | appended | added to `--pluto-flags` |
+| `pluto_vec_pragma` | replaced | `--pluto-custom-vec-pragma` |
+| `gen_maxcut` | replaced | `true`: `--gen-maxcut pesto/utilities/gen_maxcut.py --maxcut-instantiate` |
+| `maxcut_params` | merged by name | `--maxcut-param NAME=VALUE` (with `gen_maxcut`) |
+| `extra_args` | appended | any other finetune option, e.g. `["--top-n", "10"]` |
+
+**Per size.** Any value can be a table keyed by the suite's size names, and the run takes
+the entry for its size. A size missing from the table leaves the value unset at that level:
+
+```toml
+timeout = { xl = 3, xl2 = 5 }
+source  = { l = "{bench}.pesto.c", xl = "{bench}.pesto.xl2.c" }
+params.l  = { DIV0 = "[2,128,pow2]" }
+params.xl = { DIV0 = "[2,512,pow2]" }
+params    = { DIV0 = { l = "[2,128,pow2]", xl = "[2,512,pow2]" } }   # same thing, per parameter
+```
+
+**Placeholders**, replaced in every string:
+
+| placeholder | value |
+|---|---|
+| `{bench}` | benchmark name (`gemm`) |
+| `{path}` | benchmark path (`linear-algebra/blas/gemm`) |
+| `{size}` | size name (`xl2`) |
+| `{N}` | NPDP problem size of the run (`N` or `N_small`) |
+| `{datasets}` | `$PB_DATASET_DIR`, or `<repo>/dataset` |
+| `{root}` | the suite root |
+
+Other braces are left alone, so parameter lists like `"{64,96,128}"` are unaffected.
+
+Unknown keys are an error (a typo like `timout` doesn't go unnoticed), and so is a
+`bench.B` table for a benchmark that isn't in the experiment.
+
+`scripts/article/run.py --list -v -b heat-3d` shows the merged settings of each run.
+
+## Input files for cholesky and lu
+
+cholesky's and lu's `init_array` takes a long time at XL sizes.
+`patches/polybench_init_from_data_file.patch`, applied by `scripts/fetch_deps.sh` (once,
+also on an already-fetched PolyBench), adds two macros to both programs:
+
+- `-DREAD_FROM_INPUT_FILE=<file>` reads the matrix `A` from `<file>` instead of calling
+  `init_array`;
+- `-DSTORE_IN_ARRAY` writes `A` to `input.dump` in the current directory after
+  initialization.
+
+lu has the same `N` and the same initialization as cholesky, so both read the same file.
+The config sets the flag for both, in every experiment, and the baseline reads the same
+file:
+
+```toml
+[suite.polybench.bench.cholesky]
+flags = { xl = "-DREAD_FROM_INPUT_FILE={datasets}/cholesky_xl.bin",
+          xl2 = "-DREAD_FROM_INPUT_FILE={datasets}/cholesky_2xl.bin" }
+```
+
+Create the files once per machine:
+
+```bash
+scripts/polybench/gen_input_files.sh              # EXTRALARGE and XL2 -> dataset/cholesky_{xl,2xl}.bin
+scripts/polybench/gen_input_files.sh XL3 LARGE    # other sizes: cholesky_3xl.bin, cholesky_large.bin
+```
+
+Or copy existing files to `dataset/`, or point `PB_DATASET_DIR` at their directory. The
+program runs to completion after writing the matrix, so the XL sizes take a while.
+
+## Recipes
+
+Rerun one benchmark of one experiment at one size:
+
+```bash
+scripts/article/run.py -e polybench-pluto -b heat-3d -z xl2
+```
+
+Only one schedule, with fewer configurations re-measured:
+
+```bash
+scripts/article/run.py -e npdp-pluto -b mcm --schedule static -- --top-n 5
+```
+
+Resume an interrupted batch on the same day:
+
+```bash
+scripts/article/run.py --skip-done
+```
+
+Give a benchmark a Pluto flag in one experiment:
+
+```toml
+[experiment.polybench-pluto.bench.heat-3d]
+pluto_flags_extra = "--nocloogbacktrack"
+```
+
+Sweep a narrower range for one benchmark and size:
+
+```toml
+[experiment.npdp-pesto.bench.nw]
+params = { DIV0 = { xl = "{16,32}" } }
+```
+
+Add a dataset size to a suite: add `[suite.polybench.sizes.xl3]` with
+`flags = "-DXL3_DATASET"`, and give the per-size values (`timeout`, `source`, input
+files) an `xl3` entry where they are per size.

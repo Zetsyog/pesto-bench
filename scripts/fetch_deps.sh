@@ -76,9 +76,34 @@ function fetch_pluto() {
 	)
 }
 
+# Local patches to PolyBench, applied once (idempotent):
+# - polybench_init_from_data_file.patch: cholesky and lu can read their input
+#   matrix from a file (-DREAD_FROM_INPUT_FILE=<path>) instead of the slow
+#   init_array, or write it (-DSTORE_IN_ARRAY, see
+#   scripts/polybench/gen_input_files.sh).
+POLYBENCH_PATCHES=(
+	"polybench_init_from_data_file.patch"
+)
+
+function patch_polybench() {
+	local p
+	for p in "${POLYBENCH_PATCHES[@]}"; do
+		if patch -d "${POLYBENCH_DIR}" -p1 -R --dry-run -s -f <"${ROOT_DIR}/patches/${p}" >/dev/null 2>&1; then
+			echo "PolyBench patch ${p} already applied."
+			continue
+		fi
+		patch -d "${POLYBENCH_DIR}" -p1 -s -N <"${ROOT_DIR}/patches/${p}" || {
+			echo "Failed to apply PolyBench patch ${p}."
+			exit 1
+		}
+		echo "Applied PolyBench patch ${p}."
+	done
+}
+
 function fetch_polybench() {
 	if [ -f "${POLYBENCH_DIR}/utilities/polybench.c" ]; then
 		echo "PolyBench already fetched. Skipping."
+		patch_polybench
 		return
 	fi
 	rm -rf "${POLYBENCH_DIR}"
@@ -96,6 +121,7 @@ function fetch_polybench() {
 	) || exit 1
 	# Extra XL2..XL6 dataset sizes (EXTRALARGE x2..x6)
 	python3 "${ROOT_DIR}/scripts/polybench/add_xl_datasets.py" "${POLYBENCH_DIR}" || exit 1
+	patch_polybench
 }
 
 function fetch_npdp_bench() {

@@ -36,3 +36,4 @@ compile_commands.json
 *.tmp
 .cache/
 __pycache__/
+/dataset/

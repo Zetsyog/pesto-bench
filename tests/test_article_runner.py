@@ -1,0 +1,311 @@
+"""scripts/article/run.py: config layering, command generation and filters."""
+
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+
+from pathlib import Path
+
+from support import FIXTURES, ROOT
+
+SCRIPT = ROOT / "scripts" / "article" / "run.py"
+_spec = importlib.util.spec_from_file_location("article_run", SCRIPT)
+run_mod = importlib.util.module_from_spec(_spec)
+sys.modules["article_run"] = run_mod
+_spec.loader.exec_module(run_mod)
+
+CC = shutil.which(os.environ.get("CC", "")) or shutil.which("gcc") or shutil.which("cc")
+ENV = {
+    "POLYBENCH_DIR": "/pb",
+    "NPDP_DIR": "/npdp",
+    "PLUTO_BIN": "/opt/polycc",
+    "CC": "gcc",
+}
+
+
+def expand(config, env=None, **filters):
+    return run_mod.expand(config, run_mod.Filters(**filters), env or ENV, "2026-01-01")
+
+
+def option(argv, name, count=1):
+    """Values following option `name` (first occurrence)."""
+    i = argv.index(name)
+    return argv[i + 1] if count == 1 else argv[i + 1 : i + 1 + count]
+
+
+def option_eq(argv, name):
+    """Value of a `--name=value` argument."""
+    return next(a.split("=", 1)[1] for a in argv if a.startswith(name + "="))
+
+
+def params(argv):
+    return {argv[i + 1]: argv[i + 2] for i, a in enumerate(argv) if a == "--param"}
+
+
+class RealConfigTest(unittest.TestCase):
+    """experiments/article.toml."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.config = run_mod.load_config(run_mod.DEFAULT_CONFIG)
+
+    def one(self, **filters):
+        runs = expand(self.config, **filters)
+        self.assertEqual(len(runs), 1, [r.name for r in runs])
+        return runs[0]
+
+    def test_counts(self):
+        runs = expand(self.config)
+        by_exp = {}
+        for r in runs:
+            by_exp[r.experiment] = by_exp.get(r.experiment, 0) + 1
+        exps = self.config["experiment"]
+        self.assertEqual(by_exp["polybench-pesto"], 2 * len(exps["polybench-pesto"]["benchmarks"]))
+        self.assertEqual(by_exp["polybench-pluto"], 2 * 3 * len(exps["polybench-pluto"]["benchmarks"]))
+        self.assertEqual(by_exp["npdp-pluto"], 2 * 3 * 9)
+        self.assertEqual(len(runs), sum(by_exp.values()))
+
+    def test_polybench_pesto_command(self):
+        r = self.one(experiments=["polybench-pesto"], benches=["gemm"], sizes=["xl2"])
+        a = r.argv
+        self.assertEqual(a[2:4], ["/pb/utilities/polybench.c", "/pb/linear-algebra/blas/gemm/gemm.hybrid.c"])
+        self.assertEqual(option(a, "-I"), "/pb/utilities")
+        self.assertEqual(option_eq(a, "--compiler-extra-flags"), "-lm -DPOLYBENCH_TIME -DXL2_DATASET")
+        self.assertEqual(option(a, "--output-dump-baseline", 2),
+                         ["/pb/utilities/polybench.c", "/pb/linear-algebra/blas/gemm/gemm.c"])
+        self.assertEqual(option(a, "--timeout"), "5")
+        self.assertEqual((option(a, "--perf-nrun"), option(a, "--perf-nmedianrun")), ("40", "20"))
+        self.assertEqual(params(a), {"DIV0": "{64,96,128}", "DIV1": "[8,512,pow2]", "DIV2": "[2,512,pow2]"})
+        self.assertNotIn("--pluto", a)
+        self.assertNotIn("--force-omp-schedule", a)
+        self.assertTrue(r.json.as_posix().endswith("2026-01-01/polybench/xl2/polybench-pesto/gemm.json"))
+
+    def test_no_div2_for_2d_kernels(self):
+        r = self.one(experiments=["polybench-pesto"], benches=["atax"], sizes=["xl"])
+        self.assertNotIn("DIV2", params(r.argv))
+        self.assertEqual(option(r.argv, "--timeout"), "3")
+
+    def test_npdp_pesto_command(self):
+        r = self.one(experiments=["npdp-pesto"], benches=["mcm"], sizes=["xl"])
+        a = r.argv
+        self.assertEqual(a[2], "/npdp/mcm/mcm.pesto.xl2.c")
+        self.assertIn("-DN=8000", option_eq(a, "--compiler-extra-flags"))
+        self.assertEqual(option_eq(a, "--output-dump-flags"), "-DNPDP_DUMP")
+        self.assertIn("--maxcut-instantiate", a)
+        maxcut = [a[i + 1] for i, x in enumerate(a) if x == "--maxcut-param"]
+        self.assertEqual(maxcut, ["n=8000", "l=0"])
+        self.assertEqual(params(a)["DIV2"], "[2,512,pow2]")
+
+    def test_npdp_sizes(self):
+        big = self.one(experiments=["npdp-pesto"], benches=["nw"], sizes=["l"])
+        self.assertIn("-DN=2000", option_eq(big.argv, "--compiler-extra-flags"))
+        self.assertEqual(params(big.argv)["DIV2"], "[16,1024,pow2]")
+        small = self.one(experiments=["npdp-pesto"], benches=["knuth"], sizes=["l"])
+        self.assertIn("-DN=4000", option_eq(small.argv, "--compiler-extra-flags"))
+
+    def test_pluto_command(self):
+        runs = expand(self.config, experiments=["polybench-pluto"], benches=["heat-3d"], sizes=["xl2"])
+        self.assertEqual([r.schedule for r in runs], ["guided, 1", "guided, 4", "guided, 8"])
+        a = runs[1].argv
+        self.assertEqual(option(a, "--pluto"), "/opt/polycc")
+        self.assertEqual(option_eq(a, "--pluto-flags"),
+                         "--tile --parallel --nounroll --prevector --nocloogbacktrack")
+        self.assertEqual(option(a, "--force-omp-schedule"), "guided, 4")
+        self.assertEqual(list(params(a)), ["T0", "T1", "T2", "T3"])
+        self.assertTrue(runs[1].log.name == "heat-3d_guided_4.log")
+
+    def test_nocloogbacktrack_only_heat_3d(self):
+        r = expand(self.config, experiments=["polybench-pluto"], benches=["jacobi-2d"], sizes=["xl"])[0]
+        self.assertNotIn("--nocloogbacktrack", option_eq(r.argv, "--pluto-flags"))
+        self.assertNotIn("T3", params(r.argv))
+
+    def test_input_files_for_cholesky_and_lu(self):
+        for exp in ("polybench-pesto-tpz", "polybench-pluto"):
+            for bench in ("cholesky", "lu"):
+                r = expand(self.config, experiments=[exp], benches=[bench], sizes=["xl2"])[0]
+                flag = f"-DREAD_FROM_INPUT_FILE={ROOT}/dataset/cholesky_2xl.bin"
+                self.assertIn(flag, option_eq(r.argv, "--compiler-extra-flags"))
+                self.assertEqual(r.input_files, [ROOT / "dataset" / "cholesky_2xl.bin"])
+        gemm = expand(self.config, experiments=["polybench-pluto"], benches=["gemm"], sizes=["xl"])[0]
+        self.assertEqual(gemm.input_files, [])
+
+    def test_dataset_dir_override(self):
+        r = expand(self.config, env=ENV | {"PB_DATASET_DIR": "/data"},
+                   experiments=["polybench-pesto-tpz"], benches=["lu"], sizes=["xl"])[0]
+        self.assertEqual(r.input_files, [Path("/data/cholesky_xl.bin")])
+
+    def test_filters(self):
+        self.assertEqual(len(expand(self.config, experiments=["polybench-pluto"],
+                                    benches=["gemm"], sizes=["xl2"])), 3)
+        by_path = expand(self.config, benches=["linear-algebra/blas/gemm"])
+        by_name = expand(self.config, benches=["gemm"])
+        self.assertEqual([r.name for r in by_path], [r.name for r in by_name])
+        self.assertEqual({r.suite for r in expand(self.config, suites=["npdp"])}, {"npdp"})
+        static = expand(self.config, experiments=["npdp-pluto"], schedules=["static"])
+        self.assertEqual({r.schedule for r in static}, {"static"})
+
+    def test_unknown_filter(self):
+        with self.assertRaisesRegex(run_mod.ConfigError, "unknown bench nope"):
+            expand(self.config, benches=["nope"])
+        with self.assertRaisesRegex(run_mod.ConfigError, "unknown size"):
+            expand(self.config, sizes=["huge"])
+
+    def test_missing_env(self):
+        with self.assertRaisesRegex(run_mod.ConfigError, "PLUTO_BIN"):
+            expand(self.config, env={"POLYBENCH_DIR": "/pb"}, experiments=["polybench-pluto"])
+        with self.assertRaisesRegex(run_mod.ConfigError, "NPDP_DIR"):
+            expand(self.config, env={"POLYBENCH_DIR": "/pb"}, experiments=["npdp-pesto"])
+
+
+LAYERED = """
+[defaults]
+flags = "-DDEF"
+timeout = 1
+params = { A = "1", B = "1", C = "1" }
+extra_args = ["--top-n", "3"]
+
+[suite.s]
+root = "/root"
+flags = "-DSUITE"
+timeout = 2
+params = { B = "2" }
+
+[suite.s.sizes.small]
+flags = "-DSMALL"
+[suite.s.sizes.big]
+flags = "-DBIG"
+
+[suite.s.bench.b1]
+flags = "-DSUITE_B1"
+timeout = 3
+
+[experiment.e]
+suite = "s"
+tool = "pesto"
+benchmarks = ["dir/b1", "dir/b2"]
+timeout = { small = 4, big = 5 }
+params = { C = "", D = { small = "s", big = "b" } }
+pluto_flags_extra = "--x"
+source = "{bench}.{size}.c"
+
+[experiment.e.bench.b1]
+timeout = 6
+params = { A = "6" }
+extra_args = "--y {N}"
+"""
+
+
+class LayeringTest(unittest.TestCase):
+    def setUp(self):
+        self.config = tomllib.loads(LAYERED)
+        run_mod.validate(self.config)
+
+    def run_of(self, bench, size):
+        return expand(self.config, env={}, benches=[bench], sizes=[size])[0]
+
+    def test_priority_and_append(self):
+        r = self.run_of("b1", "small")
+        self.assertEqual(r.settings["timeout"], 6)  # experiment.bench wins
+        self.assertEqual(r.settings["flags"], ["-DDEF", "-DSUITE", "-DSMALL", "-DSUITE_B1"])
+        self.assertEqual(r.settings["extra_args"], ["--top-n", "3", "--y", ""])
+        self.assertEqual(r.argv[-4:], ["--top-n", "3", "--y", ""])
+
+    def test_per_size_and_merge(self):
+        r = self.run_of("b2", "big")
+        self.assertEqual(r.settings["timeout"], 5)  # experiment per size beats suite.bench (other bench)
+        self.assertEqual(r.settings["params"], {"A": "1", "B": "2", "D": "b"})  # C removed
+        self.assertEqual(r.argv[2], "/root/dir/b2/b2.big.c")
+        self.assertEqual(r.settings["flags"], ["-DDEF", "-DSUITE", "-DBIG"])
+
+    def test_suite_bench_beats_suite(self):
+        config = tomllib.loads(LAYERED.replace("timeout = { small = 4, big = 5 }", ""))
+        r = expand(config, env={}, benches=["b2"], sizes=["small"])[0]
+        self.assertEqual(r.settings["timeout"], 2)
+        r = expand(config, env={}, benches=["b1"], sizes=["small"])[0]
+        self.assertEqual(r.settings["timeout"], 6)
+
+    def test_unknown_key(self):
+        bad = tomllib.loads(LAYERED.replace("[experiment.e.bench.b1]", "[experiment.e.bench.b1]\ntimout = 1"))
+        with self.assertRaisesRegex(run_mod.ConfigError, "timout"):
+            run_mod.validate(bad)
+
+    def test_bench_override_for_unknown_benchmark(self):
+        bad = tomllib.loads(LAYERED.replace("[experiment.e.bench.b1]", "[experiment.e.bench.b9]"))
+        with self.assertRaisesRegex(run_mod.ConfigError, "b9"):
+            run_mod.validate(bad)
+
+
+@unittest.skipIf(CC is None, "no C compiler found")
+class RunnerProcessTest(unittest.TestCase):
+    """The runner as a process, on the toy fixture."""
+
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()  # pylint: disable=consider-using-with
+        self.dir = Path(self._dir.name)
+        (self.dir / "tmp").mkdir()
+        self.config = self.dir / "toy.toml"
+        self.config.write_text(f"""
+[defaults]
+cflags = "-O1"
+perf_nrun = 2
+perf_nmedianrun = 1
+results_dir = "{self.dir / 'results'}"
+failures_dir = "{self.dir / 'failures'}"
+
+[suite.toy]
+root = "{FIXTURES}"
+dump_flags = "-DDUMP"
+sizes.a = {{ flags = "-DSIZE_A" }}
+sizes.b = {{ flags = "-DSIZE_B" }}
+
+[suite.toy.bench.toy]   # size b reads an input file that does not exist
+flags = {{ b = "-DREAD_FROM_INPUT_FILE={{datasets}}/nothing.bin" }}
+
+[experiment.toy-pesto]
+suite = "toy"
+tool = "pesto"
+benchmarks = ["toy"]
+params = {{ T0 = "{{1,2}}" }}
+""")
+
+    def tearDown(self):
+        self._dir.cleanup()
+
+    def runner(self, *args):
+        env = dict(os.environ, CC=str(CC), TMPDIR=str(self.dir / "tmp"),
+                   PB_DATASET_DIR=str(self.dir / "datasets"))
+        return subprocess.run([sys.executable, str(SCRIPT), "-c", str(self.config), *args],
+                              capture_output=True, text=True, env=env, check=False)
+
+    def test_dry_run_runs_nothing(self):
+        p = self.runner("--dry-run")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("2 runs", p.stdout)
+        self.assertIn("missing input file", p.stdout)
+        self.assertFalse((self.dir / "results").exists())
+
+    def test_run_and_summary(self):
+        p = self.runner("--date", "d")
+        # size b fails (missing input file), so the exit code is 1
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("missing input file", p.stdout)
+        result = self.dir / "results" / "d" / "toy" / "a" / "toy-pesto" / "toy.json"
+        data = json.loads(result.read_text())
+        self.assertEqual(data["best_correct"]["params"], {"T0": 1})
+        self.assertTrue(result.with_suffix(".log").is_file())
+        self.assertRegex(p.stdout, r"ok +toy-pesto a toy +T0=1")
+        self.assertIn("1 failed, 1 ok", p.stdout)
+
+        again = self.runner("-z", "a", "--date", "d", "-b", "toy", "--skip-done")
+        self.assertEqual(again.returncode, 0, again.stdout)
+        self.assertIn("already done", again.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
