@@ -1,4 +1,24 @@
 #!/usr/bin/env bash
+# Generate Pesto-transformed PolyBench sources (<bench>.<suffix>.c), which
+# run_pesto.sh and run_pesto_tpz.sh then finetune.
+#
+# Usage: scripts/polybench/gen_pesto.sh CONFIG [SUFFIX] [SOURCE]
+#   CONFIG: Pesto JSON config (see configuration_files/polybench/).
+#   SUFFIX: output suffix (default: pesto). An empty string also means pesto,
+#           so a SOURCE can be given with the default suffix: CONFIG "" SOURCE.
+#   SOURCE: a single PolyBench .c file to transform. Without it, every
+#           benchmark in PB_KERNELS and PB_STENCILS_NO_ADI (benchmarks.sh) is
+#           transformed with the same CONFIG; missing sources are skipped.
+# Output: <dir>/<bench>.<suffix>.c next to each source, plus the
+#   <bench>.<suffix>.trahrhe.*.h headers Pesto writes alongside it.
+#
+# Requires PESTO_BIN (and POLYBENCH_DIR without SOURCE): run
+# scripts/fetch_deps.sh, then `source sourceme`. Exits at the first benchmark
+# Pesto fails on. Remove the outputs with clean_pesto.sh.
+#
+# Example (per-benchmark configs are listed in the README):
+#   scripts/polybench/gen_pesto.sh configuration_files/polybench/lu.json pesto \
+#       "$POLYBENCH_DIR/linear-algebra/solvers/lu/lu.c"
 
 # shellcheck source=benchmarks.sh
 source "$(dirname "${BASH_SOURCE[0]}")/benchmarks.sh"
@@ -32,7 +52,7 @@ gen_single_src=0
 
 if [ "$#" -eq 3 ]; then
     gen_single_src=1
-    echo "Generating single source file: $2"
+    echo "Generating single source file: $3"
     source_file="$3"
 fi
 
@@ -87,6 +107,8 @@ else
             continue
         fi
 
-        gen_pesto_source "$config_file" "$src_file"
+        if ! gen_pesto_source "$config_file" "$src_file"; then
+            exit 1
+        fi
     done
 fi
