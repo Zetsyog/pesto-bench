@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Generate Pesto-transformed PolyBench sources (<bench>.<suffix>.c), which
-# run_pesto.sh and run_pesto_tpz.sh then finetune.
+# the polybench-pesto* experiments (experiments/article.toml) then finetune.
 #
 # Usage: scripts/polybench/gen_pesto.sh CONFIG [SUFFIX] [SOURCE]
 #   CONFIG: Pesto JSON config (see configuration_files/polybench/).
@@ -17,32 +17,30 @@
 # Pesto fails on. Remove the outputs with clean_pesto.sh.
 #
 # Examples, from the repository root (all per-benchmark configs are listed
-# in the README):
+# in doc/GenPolybench.md):
 #   PB=configuration_files/polybench
 #   gen() { scripts/polybench/gen_pesto.sh "$PB/$1" "$2" "$POLYBENCH_DIR/$3"; }
 #
-#   # Stencils, trapezoidal tiling (<bench>.tpz.c, for run_pesto_tpz.sh)
+#   # Hybrid tiling: algebraic + rectangular (<bench>.hybrid.c, for the
+#   # polybench-pesto experiment)
+#   for b in datamining/correlation datamining/covariance \
+#            linear-algebra/blas/{gemm,gemver,gesummv,syr2k,syrk,trmm} \
+#            linear-algebra/kernels/{2mm,3mm,atax,bicg,doitgen,mvt} \
+#            linear-algebra/solvers/gramschmidt \
+#            medley/{deriche,nussinov}; do
+#       gen default-hybrid.json hybrid "$b/$(basename "$b").c"
+#   done
+#
+#   # Trapezoidal tiling (<bench>.tpz.c, for the polybench-pesto-tpz experiment)
 #   for b in fdtd-2d heat-3d jacobi-1d jacobi-2d; do
 #       gen default-tpz.json tpz "stencils/$b/$b.c"
 #   done
 #   gen seidel-2d-tpz.json tpz stencils/seidel-2d/seidel-2d.c
-#
-#   # Other trapezoidal-tiled programs (<bench>.pesto.c)
-#   gen lu.json       pesto linear-algebra/solvers/lu/lu.c
-#   gen cholesky.json pesto linear-algebra/solvers/cholesky/cholesky.c
-#   gen symm.json     pesto linear-algebra/blas/symm/symm.c
-#   gen trisolv.json  pesto linear-algebra/solvers/trisolv/trisolv.c  # + skew
-#   gen nussinov.json pesto medley/nussinov/nussinov.c                # + skew
-#
-#   # Non-trapezoidal kernels, hybrid tiling: algebraic + rectangular
-#   # (<bench>.hybrid.c)
-#   for b in datamining/correlation datamining/covariance \
-#            linear-algebra/blas/{gemm,gemver,gesummv,syr2k,syrk,trmm} \
-#            linear-algebra/kernels/{2mm,3mm,atax,bicg,mvt} \
-#            linear-algebra/solvers/gramschmidt; do
-#       gen default-hybrid.json hybrid "$b/$(basename "$b").c"
-#   done
-#   gen lu-hybrid.json hybrid linear-algebra/solvers/lu/lu.c
+#   gen lu.json       tpz linear-algebra/solvers/lu/lu.c
+#   gen cholesky.json tpz linear-algebra/solvers/cholesky/cholesky.c
+#   gen symm.json     tpz linear-algebra/blas/symm/symm.c
+#   gen trisolv.json  tpz linear-algebra/solvers/trisolv/trisolv.c  # + skew
+#   gen nussinov.json tpz medley/nussinov/nussinov.c                # + skew
 
 # shellcheck source=benchmarks.sh
 source "$(dirname "${BASH_SOURCE[0]}")/benchmarks.sh"

@@ -8,7 +8,8 @@ ROOT_DIR="$(cd "${PB_SCRIPT_DIR}/../.." && pwd)"
 FINETUNE_BIN="${ROOT_DIR}/tools/finetune"
 
 # Non-stencil kernels (symm, durbin, ludcmp, deriche, floyd-warshall and
-# nussinov are not benchmarked).
+# nussinov are not in this list; the article experiments have their own
+# lists in experiments/article.toml).
 PB_KERNELS=(
     "datamining/correlation"
     "datamining/covariance"

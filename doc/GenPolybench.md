@@ -14,12 +14,11 @@ processes every benchmark of `PB_KERNELS` and `PB_STENCILS_NO_ADI`
 stops at the first one that fails. Remove the outputs with
 `scripts/polybench/clean_pesto.sh [suffix]`.
 
-- [Setup](#setup)
-- [Algebraic tiling](#algebraic-tiling-benchpestoc)
-- [Stencils, trapezoidal tiling](#stencils-trapezoidal-tiling-benchtpzc)
-- [Other trapezoidal-tiled programs](#other-trapezoidal-tiled-programs-benchpestoc)
-- [Hybrid tiling](#hybrid-tiling-benchhybridc)
-- [Other variants](#other-variants)
+- [Generating the PolyBench Pesto sources](#generating-the-polybench-pesto-sources)
+  - [Setup](#setup)
+  - [Algebraic tiling (`<bench>.pesto.c`)](#algebraic-tiling-benchpestoc)
+  - [Hybrid tiling (`<bench>.hybrid.c`)](#hybrid-tiling-benchhybridc)
+  - [Trapezoidal tiling (`<bench>.tpz.c`)](#trapezoidal-tiling-benchtpzc)
 
 ## Setup
 
@@ -34,70 +33,53 @@ gen() { scripts/polybench/gen_pesto.sh "$PB/$1" "$2" "$POLYBENCH_DIR/$3"; }
 
 ## Algebraic tiling (`<bench>.pesto.c`)
 
-These are the sources finetuned by `run_pesto.sh`.
+Read by `vectorization_study.sh`, not by the article experiments.
 
 ```bash
-# Kernels with the default config
 for b in datamining/correlation datamining/covariance \
          linear-algebra/blas/{gemm,gemver,gesummv,syr2k,syrk,trmm} \
-         linear-algebra/kernels/{2mm,3mm,atax,bicg,mvt} \
-         linear-algebra/solvers/gramschmidt; do
+         linear-algebra/kernels/{2mm,3mm,atax,bicg,doitgen,mvt} \
+         linear-algebra/solvers/gramschmidt \
+         medley/{deriche,nussinov}; do
     gen default-atiling.json pesto "$b/$(basename "$b").c"
 done
-
-# doitgen: volume check disabled
-gen doitgen-atiling.json pesto linear-algebra/kernels/doitgen/doitgen.c
-```
-
-## Stencils, trapezoidal tiling (`<bench>.tpz.c`)
-
-These are the sources finetuned by `run_pesto_tpz.sh`.
-
-```bash
-for b in fdtd-2d heat-3d jacobi-1d jacobi-2d; do
-    gen default-tpz.json tpz "stencils/$b/$b.c"
-done
-gen seidel-2d-tpz.json tpz stencils/seidel-2d/seidel-2d.c   # minimum-volume tiles
-```
-
-`run_pesto_tpz.sh` also lists `adi`, but no config generates `adi.tpz.c`. It
-only runs if you generated that file by hand.
-
-## Other trapezoidal-tiled programs (`<bench>.pesto.c`)
-
-lu and cholesky are finetuned by `run_pesto.sh`. symm, trisolv and nussinov are
-not in the benchmark lists.
-
-```bash
-gen lu.json       pesto linear-algebra/solvers/lu/lu.c
-gen cholesky.json pesto linear-algebra/solvers/cholesky/cholesky.c
-gen symm.json     pesto linear-algebra/blas/symm/symm.c
-gen trisolv.json  pesto linear-algebra/solvers/trisolv/trisolv.c   # + skew
-gen nussinov.json pesto medley/nussinov/nussinov.c                 # + skew
 ```
 
 ## Hybrid tiling (`<bench>.hybrid.c`)
 
-Hybrid tiling combines algebraic and rectangular tiling.
+Hybrid tiling combines algebraic and rectangular tiling. These are the sources
+finetuned by the `polybench-pesto` experiment
+([experiments/article.toml](../experiments/article.toml)).
 
 ```bash
 for b in datamining/correlation datamining/covariance \
          linear-algebra/blas/{gemm,gemver,gesummv,syr2k,syrk,trmm} \
-         linear-algebra/kernels/{2mm,3mm,atax,bicg,mvt} \
-         linear-algebra/solvers/gramschmidt; do
+         linear-algebra/kernels/{2mm,3mm,atax,bicg,doitgen,mvt} \
+         linear-algebra/solvers/gramschmidt \
+         medley/{deriche,nussinov}; do
     gen default-hybrid.json hybrid "$b/$(basename "$b").c"
 done
-gen lu-hybrid.json hybrid linear-algebra/solvers/lu/lu.c
 ```
 
-There is no hybrid config for doitgen (`default-hybrid.json` keeps the volume
-check on) or for cholesky.
+## Trapezoidal tiling (`<bench>.tpz.c`)
 
-## Other variants
+These are the sources finetuned by the `polybench-pesto-tpz` experiment.
 
 ```bash
-# lu with algebraic tiling and the identity schedule, instead of lu.json
-gen lu-atiling.json pesto linear-algebra/solvers/lu/lu.c
-# any kernel with the identity schedule
-gen default-atiling-identity.json pesto linear-algebra/blas/gemm/gemm.c
+# Stencils
+for b in fdtd-2d heat-3d jacobi-1d jacobi-2d; do
+    gen default-tpz.json tpz "stencils/$b/$b.c"
+done
+gen seidel-2d-tpz.json tpz stencils/seidel-2d/seidel-2d.c   # minimum-volume tiles
+
+# Other kernels
+gen lu.json       tpz linear-algebra/solvers/lu/lu.c
+gen cholesky.json tpz linear-algebra/solvers/cholesky/cholesky.c
+gen symm.json     tpz linear-algebra/blas/symm/symm.c
+gen trisolv.json  tpz linear-algebra/solvers/trisolv/trisolv.c   # + skew
+gen nussinov.json tpz medley/nussinov/nussinov.c                 # + skew
 ```
+
+`adi` is not benchmarked: Pesto does not transform it correctly yet.
+PolyBench `nussinov` is not benchmarked either for now; the commands above
+still generate its sources.

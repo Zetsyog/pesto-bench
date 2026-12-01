@@ -5,7 +5,7 @@ best performance for one benchmark compiled with Pesto or Pluto. It checks that 
 fastest configuration still computes the right result, and writes the results to a
 log and, optionally, to JSON/CSV files.
 
-The `scripts/polybench/run_*.sh` and `scripts/npdp/run_*.sh` scripts call it for every
+`scripts/article/run.py` and the `scripts/npdp/run_*.sh` scripts call it for every
 benchmark. This page describes the tool itself.
 
 - [Overview](#overview)

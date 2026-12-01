@@ -78,7 +78,6 @@ benchmarks = [
     "linear-algebra/blas/gemm",
     "linear-algebra/blas/gemver",
     "linear-algebra/blas/gesummv",
-    "linear-algebra/blas/symm",
     "linear-algebra/blas/syr2k",
     "linear-algebra/blas/syrk",
     "linear-algebra/blas/trmm",
@@ -90,7 +89,6 @@ benchmarks = [
     "linear-algebra/kernels/mvt",
     "linear-algebra/solvers/gramschmidt",
     "medley/deriche",
-    "stencils/adi",
 ]
 params = { DIV0 = "{64,96,128}", DIV1 = "[8,512,pow2]" }
 params_3d = { DIV2 = "[2,512,pow2]" }
@@ -102,7 +100,6 @@ source = { xl = "{bench}.tpz.c", xl2 = "{bench}.tpz.c" }
 timeout = { xl = 4, xl2 = 7 }
 gen_maxcut = true
 benchmarks = [
-    "stencils/adi",
     "stencils/fdtd-2d",
     "stencils/heat-3d",
     "stencils/jacobi-1d",
@@ -112,7 +109,6 @@ benchmarks = [
     "linear-algebra/solvers/cholesky",
     "linear-algebra/solvers/lu",
     "linear-algebra/solvers/trisolv",
-    "medley/nussinov",
 ]
 params = { DIV0 = "[2,256,pow2]", DIV1 = "[8,256,pow2]", DIV2 = "[4,256,pow2]" }
 
@@ -145,8 +141,6 @@ benchmarks = [
     "linear-algebra/solvers/lu",
     "linear-algebra/solvers/trisolv",
     "medley/deriche",
-    "medley/nussinov",
-    "stencils/adi",
     "stencils/fdtd-2d",
     "stencils/heat-3d",
     "stencils/jacobi-1d",
