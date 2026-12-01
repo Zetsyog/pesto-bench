@@ -16,9 +16,23 @@
 # scripts/fetch_deps.sh, then `source sourceme`. Exits at the first benchmark
 # Pesto fails on. Remove the outputs with clean_pesto.sh.
 #
-# Example (per-benchmark configs are listed in the README):
-#   scripts/polybench/gen_pesto.sh configuration_files/polybench/lu.json pesto \
-#       "$POLYBENCH_DIR/linear-algebra/solvers/lu/lu.c"
+# Examples, from the repository root (all per-benchmark configs are listed
+# in the README):
+#   PB=configuration_files/polybench
+#   gen() { scripts/polybench/gen_pesto.sh "$PB/$1" "$2" "$POLYBENCH_DIR/$3"; }
+#
+#   # Stencils, trapezoidal tiling (<bench>.tpz.c, for run_pesto_tpz.sh)
+#   for b in fdtd-2d heat-3d jacobi-1d jacobi-2d; do
+#       gen default-tpz.json tpz "stencils/$b/$b.c"
+#   done
+#   gen seidel-2d-tpz.json tpz stencils/seidel-2d/seidel-2d.c
+#
+#   # Other trapezoidal-tiled programs (<bench>.pesto.c)
+#   gen lu.json       pesto linear-algebra/solvers/lu/lu.c
+#   gen cholesky.json pesto linear-algebra/solvers/cholesky/cholesky.c
+#   gen symm.json     pesto linear-algebra/blas/symm/symm.c
+#   gen trisolv.json  pesto linear-algebra/solvers/trisolv/trisolv.c  # + skew
+#   gen nussinov.json pesto medley/nussinov/nussinov.c                # + skew
 
 # shellcheck source=benchmarks.sh
 source "$(dirname "${BASH_SOURCE[0]}")/benchmarks.sh"

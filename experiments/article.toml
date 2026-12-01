@@ -71,7 +71,7 @@ N_small = 8000
 suite = "polybench"
 tool = "pesto"
 source = "{bench}.hybrid.c"
-timeout = { xl = 3, xl2 = 5 }
+timeout = { xl = 4, xl2 = 7 }
 benchmarks = [
     "datamining/correlation",
     "datamining/covariance",
@@ -98,8 +98,8 @@ params_3d = { DIV2 = "[2,512,pow2]" }
 [experiment.polybench-pesto-tpz]
 suite = "polybench"
 tool = "pesto"
-source = { xl = "{bench}.tpz.c", xl2 = "{bench}.tpz.xl2.c" }
-timeout = { xl = 3, xl2 = 6 }
+source = { xl = "{bench}.tpz.c", xl2 = "{bench}.tpz.c" }
+timeout = { xl = 4, xl2 = 7 }
 gen_maxcut = true
 benchmarks = [
     "stencils/adi",
@@ -114,7 +114,7 @@ benchmarks = [
     "linear-algebra/solvers/trisolv",
     "medley/nussinov",
 ]
-params = { DIV0 = "[2,64,pow2]", DIV1 = "[8,128,pow2]", DIV2 = "[4,256,pow2]" }
+params = { DIV0 = "[2,256,pow2]", DIV1 = "[8,256,pow2]", DIV2 = "[4,256,pow2]" }
 
 [experiment.polybench-pesto-tpz.bench.heat-3d]
 params = { DIV3 = "[4,128,pow2]" }
@@ -153,8 +153,8 @@ benchmarks = [
     "stencils/jacobi-2d",
     "stencils/seidel-2d",
 ]
-params = { T0 = "[8,512,pow2]", T1 = "[8,512,pow2]" }
-params_3d = { T2 = "[4,512,pow2]" }
+params = { T0 = "[2,512,pow2]", T1 = "[2,512,pow2]" }
+params_3d = { T2 = "[2,512,pow2]" }
 
 [experiment.polybench-pluto.bench.heat-3d]
 pluto_flags_extra = "--nocloogbacktrack"
@@ -163,7 +163,7 @@ params = { T3 = "[8,512,pow2]" }
 [experiment.npdp-pesto]
 suite = "npdp"
 tool = "pesto"
-source = { l = "{bench}.pesto.c", xl = "{bench}.pesto.xl2.c" }
+source = { l = "{bench}.pesto.c", xl = "{bench}.pesto.c" }
 timeout = { l = 5, xl = 7 }
 gen_maxcut = true
 benchmarks = ["counting", "counting_im", "mcm", "knuth", "triang", "nussinov", "mcc", "nw", "sw"]
