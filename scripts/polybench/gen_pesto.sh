@@ -33,6 +33,16 @@
 #   gen symm.json     pesto linear-algebra/blas/symm/symm.c
 #   gen trisolv.json  pesto linear-algebra/solvers/trisolv/trisolv.c  # + skew
 #   gen nussinov.json pesto medley/nussinov/nussinov.c                # + skew
+#
+#   # Non-trapezoidal kernels, hybrid tiling: algebraic + rectangular
+#   # (<bench>.hybrid.c)
+#   for b in datamining/correlation datamining/covariance \
+#            linear-algebra/blas/{gemm,gemver,gesummv,syr2k,syrk,trmm} \
+#            linear-algebra/kernels/{2mm,3mm,atax,bicg,mvt} \
+#            linear-algebra/solvers/gramschmidt; do
+#       gen default-hybrid.json hybrid "$b/$(basename "$b").c"
+#   done
+#   gen lu-hybrid.json hybrid linear-algebra/solvers/lu/lu.c
 
 # shellcheck source=benchmarks.sh
 source "$(dirname "${BASH_SOURCE[0]}")/benchmarks.sh"
