@@ -11,7 +11,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PESTO_DIR="${ROOT_DIR}/pesto"
 PESTO_BUILD_DIR="${PESTO_DIR}/build"
 PESTO_GIT="https://gitlab.inria.fr/crossett/pesto.git"
-PESTO_TAG="dev"
+PESTO_TAG="v1.0.0-rc.1"
 
 PLUTO_DIR="${ROOT_DIR}/pluto"
 PLUTO_VERSION=0.13.0
@@ -71,7 +71,14 @@ function fetch_pluto() {
 		cd "${PLUTO_DIR}" || exit 1
 		patch -p1 <"${ROOT_DIR}/patches/pluto-shebang-fix.patch"
 		patch -p1 <"${ROOT_DIR}/patches/pluto-inscop-cc-fix.patch"
-		./configure
+		# Pluto's bundled libs (piplib, ...) use pre-C23 code such as
+		# K&R-style "f()" prototypes, which break under C23 (the default
+		# since GCC 15). Pin gnu17 through CC rather than CFLAGS: pluto runs
+		# its sub-configures without forwarding arguments, and piplib's
+		# configure overwrites CFLAGS unconditionally.
+		# ac_cv_prog_TEXI2DVI= : skip cloog's PDF manual, which needs a TeX
+		# install whenever texi2dvi is on PATH.
+		CC="${CC:-gcc} -std=gnu17" ac_cv_prog_TEXI2DVI='' ./configure
 		make -j
 	)
 }
