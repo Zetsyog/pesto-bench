@@ -115,6 +115,16 @@ params = { DIV0 = "[2,256,pow2]", DIV1 = "[8,256,pow2]", DIV2 = "[4,256,pow2]" }
 [experiment.polybench-pesto-tpz.bench.heat-3d]
 params = { DIV3 = "[4,128,pow2]" }
 
+# 2D tiled domains: only DIV0 and DIV1 appear in the generated code
+[experiment.polybench-pesto-tpz.bench.jacobi-1d]
+params = { DIV2 = "" }
+
+[experiment.polybench-pesto-tpz.bench.symm]
+params = { DIV2 = "" }
+
+[experiment.polybench-pesto-tpz.bench.trisolv]
+params = { DIV2 = "" }
+
 [experiment.polybench-pluto]
 suite = "polybench"
 tool = "pluto"
