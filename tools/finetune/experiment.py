@@ -480,6 +480,9 @@ class FTExperiment(DynamicSearchMixin):
         This is the main entry point for starting an experiment.
         """
 
+        for source in options.sources:
+            logger.info("Input source %s sha256: %s", source, file_sha256(source))
+
         if options.loaded_best_runs is not None:
             logger.info(
                 "Loading best runs from '%s', skipping the sweep...",
