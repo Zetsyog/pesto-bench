@@ -7,6 +7,7 @@ runs them one after another. See [Finetune.md](Finetune.md) for what each run do
 
 - [Running](#running)
 - [Outputs](#outputs)
+- [Results](#results)
 - [The config](#the-config)
 - [Settings and layering](#settings-and-layering)
 - [Input files for cholesky and lu](#input-files-for-cholesky-and-lu)
@@ -71,6 +72,53 @@ The schedule part is the schedule with non-alphanumerics replaced: `guided, 4` â
 and overwrites its JSON. The
 directories are set by `results_dir` and `failures_dir` in `[defaults]`, relative to the
 repository root.
+
+## Results
+
+`scripts/article/results.py` reads the JSON results of every date and prints one table per
+suite: one row per size and benchmark, one column per experiment (and per schedule for
+Pluto), with the trimmed mean of the **best correct** configuration, and the speedup of
+each Pesto experiment over the best Pluto result of the row.
+
+```bash
+scripts/article/results.py                         # best correct result of every run
+scripts/article/results.py -s npdp --pick latest   # most recent result instead
+scripts/article/results.py --pick all -b gemm      # every result of gemm, oldest first
+scripts/article/results.py --view long --params    # one line per run, with its parameters
+scripts/article/results.py --format csv > best.csv # for the spreadsheet
+```
+
+When a run (suite, size, experiment, benchmark, schedule) has results on several dates,
+`--pick` chooses which one is shown:
+
+| `--pick` | result shown |
+|---|---|
+| `best` (default) | the fastest |
+| `latest` | the most recent complete one (date directory, then file time); an interrupted one if there is no other |
+| `median` | the one with the median time: not one lucky or noisy run |
+| `all` | every result (long view) |
+
+Interrupted runs count, as their partial results, unless `--complete-only`. `--date`,
+`--since` and `--until` restrict the date directories, and `-s -e -b -z --schedule` filter
+as in `run.py`.
+
+A run without a correct result shows why instead of a time: `no correct result`,
+`all timed out (5 s)` (every sweep configuration hit the timeout), `baseline error`,
+`interrupted` or `unreadable`. The long view gives the number of timeouts of each run
+(`timeouts`). Other options:
+
+| option | |
+|---|---|
+| `--incorrect` | also show the best incorrect result (faster than the best correct one) and its max relative error |
+| `--collapse-schedules` | keep only the fastest OpenMP schedule of each benchmark, named in the cell |
+| `--params` | show the parameters |
+| `--view long` | one row per run, with its date, number of results, stddev and timeouts |
+| `--format table\|markdown\|csv` | |
+| `--noise PCT` | stddev threshold of the `!` marker (default 5%) |
+
+Markers: `*` interrupted run, `!` stddev above `--noise`, `~` the results of the run were
+not all made with the same finetune options (e.g. another timeout or compiler), so they are
+not quite comparable.
 
 ## The config
 

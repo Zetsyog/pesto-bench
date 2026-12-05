@@ -10,7 +10,7 @@ Filters select a subset, e.g. to rerun one experiment for one benchmark:
     scripts/article/run.py --list
     scripts/article/run.py -e npdp-pesto -b nw -- --top-n 5  # extra finetune options
 
-See doc/Experiments.md.
+See doc/Experiments.md. scripts/article/results.py shows the best results over every date.
 """
 
 import argparse
