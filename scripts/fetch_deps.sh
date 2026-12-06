@@ -24,7 +24,7 @@ POLYBENCH_SHA256="426519ee8443a5f2175de6a3e9328cda8917a5e33053d0e8f59855ab56d689
 
 NPDP_DIR="${ROOT_DIR}/NPDP_bench"
 NPDP_GIT="https://github.com/Zetsyog/NPDP_Bench.git"
-NPDP_TAG="d8770b55c5ecb9de0ae0ce142b57dd69947386d5"
+NPDP_TAG="f9c9f608532295606b0d322e984581fdd72c5a66"
 
 ############################
 # Functions
