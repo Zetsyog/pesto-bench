@@ -109,6 +109,7 @@ benchmarks = [
     "linear-algebra/solvers/cholesky",
     "linear-algebra/solvers/lu",
     "linear-algebra/solvers/trisolv",
+    "medley/nussinov",
 ]
 params = { DIV0 = "[2,256,pow2]", DIV1 = "[8,256,pow2]", DIV2 = "[4,256,pow2]" }
 
@@ -151,6 +152,8 @@ benchmarks = [
     "linear-algebra/solvers/lu",
     "linear-algebra/solvers/trisolv",
     "medley/deriche",
+    "medley/floyd-warshall",
+    "medley/nussinov",
     "stencils/fdtd-2d",
     "stencils/heat-3d",
     "stencils/jacobi-1d",
