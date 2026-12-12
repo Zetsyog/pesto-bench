@@ -163,9 +163,22 @@ benchmarks = [
 params = { T0 = "[2,512,pow2]", T1 = "[2,512,pow2]" }
 params_3d = { T2 = "[2,512,pow2]" }
 
+# stencils: diamond tiling (concurrent start)
+[experiment.polybench-pluto.bench.fdtd-2d]
+pluto_flags_extra = "--diamond-tile"
+
 [experiment.polybench-pluto.bench.heat-3d]
-pluto_flags_extra = "--nocloogbacktrack"
+pluto_flags_extra = "--diamond-tile --nocloogbacktrack"
 params = { T3 = "[8,512,pow2]" }
+
+[experiment.polybench-pluto.bench.jacobi-1d]
+pluto_flags_extra = "--diamond-tile"
+
+[experiment.polybench-pluto.bench.jacobi-2d]
+pluto_flags_extra = "--diamond-tile"
+
+[experiment.polybench-pluto.bench.seidel-2d]
+pluto_flags_extra = "--diamond-tile"
 
 [experiment.npdp-pesto]
 suite = "npdp"
