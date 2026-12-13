@@ -26,7 +26,9 @@ benchmark. This page describes the tool itself.
 An experiment has four phases:
 
 1. **Sweep**: every configuration (the Cartesian product of the `--param` values) is
-   built and run **once**. The `--top-n` fastest (default 20) are kept.
+   built and run **once**. The `--top-n` fastest (default 20) are kept. With
+   `--sweep-timeout-ratio`, runs that are too slow to be kept are cut short (see
+   [Pruning slow sweep runs](#pruning-slow-sweep-runs)).
 2. **Re-measurement**: each kept configuration is run `--perf-nrun` times (default 5).
    They are ranked by trimmed mean (see [Measurement](#measurement)).
 3. **Correctness check** (with `--output-dump-baseline`): the configurations are checked
@@ -177,6 +179,30 @@ A configuration whose build fails (compile error, Pluto error, ...) is logged as
   out is killed and logged as `S.00 (Timeout expired)`. It counts as a failure.
 - `--dump-timeout S` applies to the dump runs of the correctness check. It is separate
   because the baseline is usually sequential and dumping is slow. Default: no timeout.
+
+### Pruning slow sweep runs
+
+`--sweep-timeout-ratio K` (off by default) shortens the sweep of slow benchmarks. Once
+`--top-n` sweep runs have succeeded, a run that takes longer than the `--top-n`-th best
+one cannot be kept anyway. So each later sweep run is killed after `K` times the **wall
+time** of that run, and logged as `S.SS (Pruned)` (`"error": "Pruned"` in the JSON). The
+limit tightens as faster runs are found.
+
+- It doesn't change which configurations are kept, apart from the noise of a single
+  run, which `K` covers: `K` must be at least 1; 1.5 is a safe value.
+- It uses the wall time, not the kernel time: the run also includes startup and
+  initialization, which can be long (e.g. the arrays of heat-3d).
+- `--timeout` still applies: the limit is the smaller of the two, and a run killed by
+  `--timeout` is still logged as `Timeout expired`.
+- It applies to the sweep only, not to the re-measurement or the correctness check,
+  and not to a sweep with a dynamic parameter. The end of the sweep logs how many
+  runs were pruned.
+
+The order of the sweep matters: in the default `--sweep-order product`, the smallest
+values come first, often the slowest configurations, so the limit tightens late.
+`--sweep-order shuffle` runs the middle configuration first (the median value of each
+parameter), then the others in a random order with a fixed seed, so the same command
+always runs them in the same order.
 
 ## Correctness check
 
@@ -495,6 +521,8 @@ python3 tools/finetune "$U/polybench.c" "$G/gemm.pesto.c" -I "$U" \
 | `--perf-nmedianrun K` | 3 | runs around the median averaged by the trimmed mean (1 ≤ K ≤ N) |
 | `--timeout S` | 0 (none) | timeout of each timed run, in seconds |
 | `--dump-timeout S` | 0 (none) | timeout of each dump run of the correctness check |
+| `--sweep-timeout-ratio K` | 0 (off) | kill a sweep run after `K` × the wall time of the `--top-n`-th best (`K` ≥ 1); see [Pruning slow sweep runs](#pruning-slow-sweep-runs) |
+| `--sweep-order O` | `product` | `product`: Cartesian product order; `shuffle`: middle configuration first, then a fixed random order |
 
 ### Correctness check
 

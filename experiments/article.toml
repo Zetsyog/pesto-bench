@@ -11,6 +11,11 @@ env = "env/omp64.env"
 cflags = "-march=native -O3 -fopenmp"
 perf_nrun = 40
 perf_nmedianrun = 20
+# sweep: kill a run after 1.5x the wall time of the top-N-th best one (it could
+# not be kept anyway), and try the middle configuration first, then a fixed
+# random order, so that good runs are found early
+sweep_timeout_ratio = 1.5
+sweep_order = "shuffle"
 results_dir = "results/article"   # + /<date>/<suite>/<size>/<experiment>/<bench>[_<schedule>].{log,json}
 failures_dir = "failure/article"  # --save-incorrect, same sub-directories
 pluto_vec_pragma = "#pragma GCC ivdep"

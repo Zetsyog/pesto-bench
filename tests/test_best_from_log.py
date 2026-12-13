@@ -50,6 +50,7 @@ SWEEP = [
     line("\tsome compiler output 1 2", "ERROR"),
     sweep_line((2, 1), "0.100000"),
     sweep_line((2, 2), "5.00 (Timeout expired)"),
+    sweep_line((4, 2), "0.45 (Pruned)"),
     sweep_line((4, 4), "N/A"),
     sweep_line((8, 8), "0.200000"),
 ]
@@ -63,6 +64,7 @@ class ParseLogTest(unittest.TestCase):
         self.assertEqual(best_from_log.full_param_names(exp), ["T0", LONG])
         self.assertEqual(exp.sweep, [(0.3, [1, 1]), (0.1, [2, 1]), (0.2, [8, 8])])
         self.assertEqual(exp.n_failed, 3)
+        self.assertEqual(exp.n_pruned, 1)
         self.assertEqual(exp.options["Top N runs"], "20")
 
     def test_interrupted_and_several_experiments(self):

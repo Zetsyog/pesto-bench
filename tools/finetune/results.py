@@ -142,6 +142,8 @@ def options_dict(options: FTOptions) -> dict[str, Any]:
         "env": options.env,
         "timeout": options.timeout,
         "dump_timeout": options.dump_timeout,
+        "sweep_timeout_ratio": options.sweep_timeout_ratio,
+        "sweep_order": options.sweep_order,
         "perf_nrun": options.perf_nrun,
         "perf_nmedianrun": options.perf_nmedianrun,
         "top_n": options.top_n_runs,

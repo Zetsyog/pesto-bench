@@ -52,6 +52,7 @@ class LogExperiment:
     header: Optional[list[str]] = None  # sweep header, None if there is no sweep
     sweep: list[tuple[float, list[int]]] = field(default_factory=list)
     n_failed: int = 0
+    n_pruned: int = 0  # --sweep-timeout-ratio: too slow for the top N, not failed
     complete: bool = False
 
     @property
@@ -120,7 +121,10 @@ def _parse_sweep_line(exp: LogExperiment, msg: str) -> None:
     except ValueError:
         return
     if len(tokens) != n + 1:
-        exp.n_failed += 1  # "N/A (...)", "S.00 (Timeout expired)"
+        if tokens[n + 1 :] == ["(Pruned)"]:
+            exp.n_pruned += 1
+        else:
+            exp.n_failed += 1  # "N/A (...)", "S.00 (Timeout expired)"
         return
     try:
         time = float(tokens[n])
@@ -208,6 +212,7 @@ def main(argv: Optional[list[str]] = None) -> int:  # pylint: disable=too-many-r
             print(
                 f"{i}\t{e.start}\t{e.options.get('Sources', '?')}\t"
                 f"{len(e.sweep)} runs, {e.n_failed} failed"
+                f"{f', {e.n_pruned} pruned' if e.n_pruned else ''}"
                 f"{'' if e.complete else ', interrupted'}"
             )
         return 0
@@ -255,7 +260,8 @@ def main(argv: Optional[list[str]] = None) -> int:  # pylint: disable=too-many-r
 
     print(
         f"{len(doc['runs'])} best of {len(exp.sweep)} runs "
-        f"({exp.n_failed} failed) written to '{args.output}'"
+        f"({exp.n_failed} failed{f', {exp.n_pruned} pruned' if exp.n_pruned else ''}) "
+        f"written to '{args.output}'"
         f"{'' if exp.complete else ' (interrupted sweep)'}",
         file=sys.stderr,
     )

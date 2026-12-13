@@ -3,6 +3,7 @@ and output comparison with a baseline."""
 
 import itertools
 import logging
+import random
 import statistics
 import sys
 
@@ -30,7 +31,7 @@ from .params import (
     FTParameterSet,
     FTParamInstance,
 )
-from .run import FTRun
+from .run import PRUNED_ERROR, TIMEOUT_ERROR, FTRun
 from .save import BASELINE_DUMP, OUTPUT_DUMP, IncorrectRunSaver
 from .transforms import (
     FTRunBuilderInsertIncludes,
@@ -55,6 +56,47 @@ def trimmed_mean(scores: list[float], k: int) -> float:
     return sum(window) / len(window)
 
 
+def sweep_timeout(
+    timeout: int, ratio: float, reference_wall: Optional[float]
+) -> tuple[Optional[float], bool]:
+    """Timeout of the next sweep run, and whether hitting it means pruned.
+
+    `timeout` is --timeout (0: none), `ratio` --sweep-timeout-ratio (0: off) and
+    `reference_wall` the wall time of the --top-n-th best sweep run so far (None
+    until --top-n runs have succeeded). A run slower than that one cannot enter
+    the --top-n, so it is killed after `ratio` times its wall time, with ratio
+    >= 1 as a margin for the noise of a single run. --timeout stays a bound.
+    """
+    static = float(timeout) if timeout > 0 else None
+    if ratio <= 0 or reference_wall is None:
+        return static, False
+    dynamic = ratio * reference_wall
+    if static is not None and static <= dynamic:
+        return static, False
+    return dynamic, True
+
+
+def middle_first_shuffle(
+    instances: list[tuple[FTParamInstance, ...]], seed: int = 0
+) -> list[tuple[FTParamInstance, ...]]:
+    """The sweep configurations in --sweep-order shuffle order.
+
+    First the middle configuration (the median value of each parameter, a
+    reasonable guess), then the others in a random order fixed by `seed`. Good
+    runs are then found early, which tightens --sweep-timeout-ratio sooner than
+    the Cartesian product order (all the smallest values first).
+    """
+    if not instances:
+        return []
+    n = len(instances[0])
+    columns = [sorted({inst[i].value for inst in instances}) for i in range(n)]
+    middle = tuple(col[len(col) // 2] for col in columns)
+    first = [inst for inst in instances if tuple(p.value for p in inst) == middle][:1]
+    rest = [inst for inst in instances if not first or inst is not first[0]]
+    random.Random(seed).shuffle(rest)
+    return first + rest
+
+
 class FTExperiment(DynamicSearchMixin):
     """FTExperiment represents a single experiment that will finetune the benchmark parameters
     and run the benchmark with the given parameters.
@@ -73,6 +115,13 @@ class FTExperiment(DynamicSearchMixin):
 
         # set while sweeping: every run built then records its result
         self._recording_sweep = False
+
+        # (kernel time, wall time) of the --top-n best sweep runs, for
+        # --sweep-timeout-ratio
+        self._sweep_walls: FixedSizeSortedList[tuple[float, float]] = (
+            FixedSizeSortedList(max_size=top_n)
+        )
+        self.n_pruned = 0
 
     def _record_sweep(self, ftrun: FTRun) -> None:
         self.results.sweep.append(
@@ -211,6 +260,17 @@ class FTExperiment(DynamicSearchMixin):
         param_instance_tuple_list = self._gen_param_instances(options.parameters)
 
         has_dyn_param = any(param.dynamic for param in options.parameters)
+        if has_dyn_param and (
+            options.sweep_timeout_ratio > 0 or options.sweep_order != "product"
+        ):
+            logger.warning(
+                "--sweep-timeout-ratio and --sweep-order are ignored with a "
+                "dynamic parameter."
+            )
+        elif options.sweep_order == "shuffle":
+            param_instance_tuple_list = iter(
+                middle_first_shuffle(list(param_instance_tuple_list))
+            )
 
         param_name_list = [p for p in options.parameters if not p.dynamic]
         param_name_list.extend([p for p in options.parameters if p.dynamic])
@@ -225,6 +285,12 @@ class FTExperiment(DynamicSearchMixin):
         try:
             self._sweep(options, param_instance_tuple_list, has_dyn_param)
             complete = True
+            if options.sweep_timeout_ratio > 0:
+                logger.info(
+                    "%d sweep runs pruned (--sweep-timeout-ratio %g).",
+                    self.n_pruned,
+                    options.sweep_timeout_ratio,
+                )
         finally:
             self._recording_sweep = False
             # also on Ctrl-C: the best runs so far are kept
@@ -244,16 +310,28 @@ class FTExperiment(DynamicSearchMixin):
                 self._finetune_dynamic_param(options, param_instance_tuple)
                 continue
 
-            ftrun = self._ftrun_from_options(options, param_instance_tuple)
-            ftrun.exec(
-                env=options.env,
-                timeout=options.timeout if options.timeout > 0 else None,
+            walls = self._sweep_walls.data
+            timeout, pruning = sweep_timeout(
+                options.timeout,
+                options.sweep_timeout_ratio,
+                walls[-1][1] if len(walls) == self.best_runs.max_size else None,
             )
+
+            ftrun = self._ftrun_from_options(options, param_instance_tuple)
+            ftrun.exec(env=options.env, timeout=timeout)
             ftrun.cleanup()
+
+            if pruning and ftrun.error_message == TIMEOUT_ERROR:
+                ftrun.error_message = PRUNED_ERROR
+                self.n_pruned += 1
 
             # keep track of the best runs
             if not ftrun.has_error() and ftrun.kernel_execution_time is not None:
                 self.best_runs.insert((ftrun.kernel_execution_time, ftrun.params))
+                if ftrun.wall_time is not None:
+                    self._sweep_walls.insert(
+                        (ftrun.kernel_execution_time, ftrun.wall_time)
+                    )
 
             # Log the result
             ftrun.log_result(logger)

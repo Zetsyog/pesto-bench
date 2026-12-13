@@ -55,6 +55,10 @@ class FTOptions:
         self.minimize_min_step: int = 500
         self.timeout: int = 0
         self.dump_timeout: int = 0
+        # 0: off. Else a sweep run is killed after this ratio times the wall
+        # time of the --top-n-th best sweep run (see experiment.py).
+        self.sweep_timeout_ratio: float = 0.0
+        self.sweep_order: str = "product"
         self.work_dir: Optional[Path] = None
         self.perf_nrun: int = 5
         self.perf_nmedianrun: int = 3
@@ -320,6 +324,26 @@ class FTOptions:
             dest="dump_timeout",
             help="Timeout in seconds for the output dump runs (baseline and candidates) "
             "of the correctness check. 0 means no timeout (default). ",
+        )
+        parser.add_argument(
+            "--sweep-timeout-ratio",
+            default=0.0,
+            type=float,
+            metavar="K",
+            dest="sweep_timeout_ratio",
+            help="Once the sweep has --top-n results, kill a sweep run after K times "
+            "the wall time of the --top-n-th best one and log it as 'Pruned': it "
+            "could not have been kept. --timeout stays an upper bound. "
+            "0 means off (default); otherwise K must be at least 1.",
+        )
+        parser.add_argument(
+            "--sweep-order",
+            default="product",
+            choices=["product", "shuffle"],
+            dest="sweep_order",
+            help="Order of the sweep. product (default): Cartesian product order. "
+            "shuffle: the middle configuration first, then the others in a fixed "
+            "random order; with --sweep-timeout-ratio, good runs are found sooner.",
         )
         parser.add_argument(
             "--top-n",
@@ -607,6 +631,11 @@ class FTOptions:
         if self.top_n_runs < 1:
             logger.error("--top-n must be at least 1.")
             sys.exit(1)
+        self.sweep_timeout_ratio = ns.sweep_timeout_ratio
+        if self.sweep_timeout_ratio != 0 and not self.sweep_timeout_ratio >= 1:
+            logger.error("--sweep-timeout-ratio must be 0 (off) or at least 1.")
+            sys.exit(1)
+        self.sweep_order = ns.sweep_order
 
         self.save_best = ns.save_best
         if ns.load_best is not None:
@@ -784,6 +813,8 @@ class FTOptions:
         logger.log(level, "\tLoad best: %s", self.load_best)
         logger.log(level, "\tTimeout: %d", self.timeout)
         logger.log(level, "\tDump timeout: %d", self.dump_timeout)
+        logger.log(level, "\tSweep timeout ratio: %g", self.sweep_timeout_ratio)
+        logger.log(level, "\tSweep order: %s", self.sweep_order)
         logger.log(level, "\tWork dir: %s", self.work_dir)
         logger.log(
             level,
