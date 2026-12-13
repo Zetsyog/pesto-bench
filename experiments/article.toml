@@ -169,7 +169,10 @@ pluto_flags_extra = "--diamond-tile"
 
 [experiment.polybench-pluto.bench.heat-3d]
 pluto_flags_extra = "--diamond-tile --nocloogbacktrack"
-params = { T3 = "[8,512,pow2]" }
+# reduced space (625 points instead of 5103): sizes of 2-4 on the diamond/space
+# dimensions are never competitive, sizes >= ~N (200 xl, 400 xl2) repeat the
+# untiled code, and a small innermost tile breaks vectorization.
+params = { T0 = "[8,128,pow2]", T1 = "[8,128,pow2]", T2 = "[8,128,pow2]", T3 = "[32,512,pow2]" }
 
 [experiment.polybench-pluto.bench.jacobi-1d]
 pluto_flags_extra = "--diamond-tile"
