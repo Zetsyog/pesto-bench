@@ -35,7 +35,7 @@ def check_binary_exists(binary: str) -> bool:
 def generate_pesto_source(pesto_bin: str,benchmark: Benchmark) -> None:
     """Generate PESTO source code for a given benchmark."""
     print(f"Generating PESTO files for benchmark: {benchmark.name} using config: {benchmark.config}")
-    cmd = [pesto_bin, "--config", benchmark.config, benchmark.src.as_posix(), "-o", benchmark.output_src.as_posix()]
+    cmd = [pesto_bin, "-i", "--config", benchmark.config, benchmark.src.as_posix(), "-o", benchmark.output_src.as_posix()]
     print(f"Running command: {' '.join(cmd)}")
     result = subprocess.run(cmd, capture_output=True, text=True)
     print(result.stdout)

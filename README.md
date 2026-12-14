@@ -154,7 +154,7 @@ output. To generate one kernel by hand, for example after changing its config:
 
 ```bash
 for b in counting counting_im knuth mcc mcm nussinov nw sw triang; do
-    "$PESTO_BIN" --config "configuration_files/NPDP/$b.json" \
+    "$PESTO_BIN" -i --config "configuration_files/NPDP/$b.json" \
         "$NPDP_DIR/$b/$b.c" -o "$NPDP_DIR/$b/$b.pesto.c"
 done
 ```

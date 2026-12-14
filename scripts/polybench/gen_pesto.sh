@@ -95,6 +95,7 @@ function gen_pesto_source() {
     echo "Generating PESTO source for $src_file"
     cmd=(
         "$PESTO_BIN"
+        "-i"
         "--config" "$config_file"
         "$src_file"
         "-o" "$output_file"
