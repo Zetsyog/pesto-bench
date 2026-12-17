@@ -10,6 +10,7 @@ keeps one result per run (suite, size, experiment, bench, schedule) and prints a
     scripts/article/results.py --view long --params     # one line per run, with parameters
     scripts/article/results.py --incorrect              # also the best incorrect result
     scripts/article/results.py --format csv > best.csv
+    scripts/article/results.py --format ods -o results/article/data_article.generated.ods
 
 See doc/Experiments.md, section "Results".
 """
@@ -33,6 +34,11 @@ _spec = importlib.util.spec_from_file_location(
 )
 article = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(article)
+_spec = importlib.util.spec_from_file_location(
+    "article_ods", Path(__file__).resolve().parent / "ods.py"
+)
+ods = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ods)
 
 TIMEOUT_ERROR = "Timeout expired"  # tools/finetune/run.py
 IGNORED_OPTIONS = {"save_best", "load_best"}  # don't change what is measured
@@ -43,6 +49,7 @@ STATUS_LABELS = {
     "interrupted": "interrupted",
     "unreadable": "unreadable",
 }
+PROTECTED_OUTPUT = "data_article.ods"  # the hand-maintained spreadsheet: never written
 LEGEND = {
     "*": "interrupted run (partial results)",
     "!": "stddev above the --noise threshold",
@@ -522,6 +529,137 @@ def render(tables: list[Table], fmt: str) -> str:
     return "\n".join(out)
 
 
+# ---------------------------------------------------------------- ods
+
+
+def categories(config: dict, suite: str) -> dict[str, str]:
+    """bench -> its directory in the config (linear-algebra/blas), or the suite name."""
+    out: dict[str, str] = {}
+    for exp in config.get("experiment", {}).values():
+        if exp.get("suite") != suite:
+            continue
+        for path in exp.get("benchmarks", []):
+            parts = path.rstrip("/").split("/")
+            out.setdefault(parts[-1], "/".join(parts[:-1]) or suite)
+    return out
+
+
+def tile_size(params: dict) -> str:
+    """Parameter values in their order: 64x128x16."""
+    return "x".join(str(v) for v in params.values())
+
+
+def _float(value: Any) -> Optional[float]:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def ods_time_cells(e: Optional[Entry], noise: float) -> list:
+    """Time and Best Tile Size cells of one run."""
+    if e is None:
+        return [ods.Cell(), ods.Cell()]
+    notes = [LEGEND[m] for m in flags_of(e, noise)]
+    if e.chosen:
+        r = e.chosen
+        if r.stddev_pct is not None:
+            notes.append(f"stddev {r.stddev_pct:.1f}%")
+        notes.append(f"date {r.date}")
+        return [ods.Cell(r.time, note="\n".join(notes)), ods.Cell(tile_size(r.params))]
+    r = e.latest
+    notes.insert(0, r.label)
+    timeout = _float(r.timeout) if r.status == "all-timeout" else None
+    return [ods.Cell(timeout, note="\n".join(notes)), ods.Cell()]
+
+
+def ods_sheets(entries: list[Entry], config: dict, order: Order, noise: float) -> list:
+    """One sheet per suite and size: a row per benchmark, Time and Best Tile Size per
+    experiment (and schedule for Pluto), then Best pesto and the speedups as formulas."""
+    sheets = []
+    for suite in sorted({e.key[0] for e in entries}, key=lambda s: order("suite", s)):
+        mine = [e for e in entries if e.key[0] == suite]
+        tools = {e.key[2]: e.tool for e in mine}
+        columns = sorted(
+            {(e.key[2], e.key[4]) for e in mine},
+            key=lambda c: (tools[c[0]] != "pluto", order("experiment", c[0]), order("schedule", c[1])),
+        )
+        n_pluto_exps = len({c[0] for c in columns if tools[c[0]] == "pluto"})
+
+        def label(col: tuple) -> str:
+            exp, schedule = col
+            if tools[exp] == "pluto" and schedule:
+                return f"Pluto {schedule}" if n_pluto_exps == 1 else f"{exp} {schedule}"
+            return exp + (f" {schedule}" if schedule else "")
+
+        pluto_cols = [i for i, c in enumerate(columns) if tools[c[0]] == "pluto"]
+        pesto_cols = [i for i, c in enumerate(columns) if tools[c[0]] != "pluto"]
+        summary = bool(pluto_cols and pesto_cols)
+        category = categories(config, suite)
+
+        for size in sorted({e.key[1] for e in mine}, key=lambda z: order("size", z)):
+            cells = {(e.key[3], (e.key[2], e.key[4])): e for e in mine if e.key[1] == size}
+            benches = sorted({b for b, _ in cells}, key=lambda b: order("bench", b))
+            top = [ods.Cell(), ods.Cell()]
+            sub = [ods.Cell("Category", bold=True), ods.Cell("Benchmark", bold=True)]
+            for col in columns:
+                top.append(ods.Cell(label(col), span=2, bold=True))
+                sub += [ods.Cell("Time", bold=True), ods.Cell("Best Tile Size", bold=True)]
+            if summary:
+                top += [ods.Cell("Best pesto", bold=True)]
+                top += [ods.Cell(f"Speedup over {label(columns[i]).lower()}", bold=True)
+                        for i in pluto_cols]
+                sub += [ods.Cell() for _ in range(1 + len(pluto_cols))]
+            rows = [top, sub]
+            for bench in benches:
+                n = len(rows)
+                row = [ods.Cell(category.get(bench, suite)), ods.Cell(bench)]
+                for col in columns:
+                    row += ods_time_cells(cells.get((bench, col)), noise)
+                if summary:
+                    time_col = lambda i: 2 + 2 * i  # noqa: E731
+                    pesto = [row[time_col(i)].value for i in pesto_cols]
+                    pesto = [v for v in pesto if isinstance(v, (int, float))]
+                    best = min(pesto) if pesto else ""
+                    refs = ";".join(ods.ref(time_col(i), n) for i in pesto_cols)
+                    best_col = 2 + 2 * len(columns)
+                    row.append(ods.Cell(best, formula=f'IF(COUNT({refs})=0;"";MIN({refs}))'))
+                    b = ods.ref(best_col, n)
+                    for i in pluto_cols:
+                        p = ods.ref(time_col(i), n)
+                        pv = row[time_col(i)].value
+                        ok = isinstance(pv, (int, float)) and best != "" and best != 0
+                        row.append(ods.Cell(
+                            pv / best if ok else "",
+                            formula=f'IF(AND(ISNUMBER({p});ISNUMBER({b});{b}<>0);{p}/{b};"")',
+                        ))
+                rows.append(row)
+            sheets.append(ods.Sheet(ods.sheet_name(f"{suite} {size}"), rows))
+    return sheets
+
+
+def ods_long_sheet(table: Table) -> list:
+    """The long view as a single sheet, numbers as numbers."""
+    def cell(text: str) -> Any:
+        value = _float(text) if text and text[0] in "0123456789.-" else None
+        return ods.Cell(text if value is None else value)
+
+    rows = [[ods.Cell(h, bold=True) for h in table.header]]
+    rows += [[cell(c) for c in row] for row in table.rows]
+    return [ods.Sheet("runs", rows)]
+
+
+def check_output(path: Optional[Path], force: bool) -> Optional[str]:
+    """Why the ods cannot be written to path, or None."""
+    if path is None:
+        return "--format ods needs -o/--output FILE"
+    if path.name.lower() == PROTECTED_OUTPUT or path.resolve() == (article.ROOT / PROTECTED_OUTPUT).resolve():
+        return f"refusing to write {path}: {PROTECTED_OUTPUT} is maintained by hand"
+    if path.exists() and not force:
+        return f"{path} exists: use --force to overwrite it"
+    return None
+
+
 # ---------------------------------------------------------------- main
 
 
@@ -554,10 +692,31 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("--view", choices=("pivot", "long"), default="pivot",
                     help="pivot (default): one row per size and benchmark, one column per "
                     "experiment; long: one row per run (forced by --pick all)")
-    ap.add_argument("-f", "--format", choices=("table", "markdown", "csv"), default="table")
+    ap.add_argument("-f", "--format", choices=("table", "markdown", "csv", "ods"), default="table",
+                    help="ods: a spreadsheet, one sheet per suite and size, written to --output")
+    ap.add_argument("-o", "--output", type=Path,
+                    help="file written by --format ods, e.g. results/article/data_article.generated.ods "
+                    f"(never {PROTECTED_OUTPUT})")
+    ap.add_argument("--force", action="store_true", help="overwrite the --output file")
     ap.add_argument("--noise", type=float, default=5.0, metavar="PCT",
                     help="mark results whose stddev is above PCT%% (default 5)")
     return ap.parse_args(argv)
+
+
+def write_ods_output(entries: list[Entry], config: dict, order: Order, args: argparse.Namespace) -> int:
+    """--format ods: schedules stay separate columns (--collapse-schedules is ignored)."""
+    entries.sort(key=lambda e: (order.entry(e.key), e.shown.recency))
+    if args.view == "long" or args.pick == "all":
+        sheets = ods_long_sheet(long_table(entries, args))
+    else:
+        sheets = ods_sheets(entries, config, order, args.noise)
+    try:
+        ods.write_ods(args.output, sheets)
+    except OSError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print(f"wrote {args.output} ({', '.join(s.name for s in sheets)})")
+    return 0
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -568,6 +727,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     except (article.ConfigError, OSError, tomllib.TOMLDecodeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
+    if args.format == "ods":
+        problem = check_output(args.output, args.force)
+        if problem:
+            print(f"error: {problem}", file=sys.stderr)
+            return 2
     root = args.results_dir or article.ROOT / config.get("defaults", {}).get(
         "results_dir", "results/article"
     )
@@ -581,6 +745,8 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     order = Order(config)
     entries = build_entries(results, args.pick, args.complete_only)
+    if args.format == "ods":
+        return write_ods_output(entries, config, order, args)
     if args.collapse_schedules:
         entries = collapse_schedules(entries)
     entries.sort(key=lambda e: (order.entry(e.key), e.shown.recency))

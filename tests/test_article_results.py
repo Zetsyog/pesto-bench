@@ -9,6 +9,8 @@ import os
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
+import zipfile
 
 from pathlib import Path
 
@@ -19,6 +21,12 @@ _spec = importlib.util.spec_from_file_location("article_results", SCRIPT)
 res = importlib.util.module_from_spec(_spec)
 sys.modules["article_results"] = res
 _spec.loader.exec_module(res)
+
+ODS_NS = {
+    "office": "urn:oasis:names:tc:opendocument:xmlns:office:1.0",
+    "table": "urn:oasis:names:tc:opendocument:xmlns:table:1.0",
+    "text": "urn:oasis:names:tc:opendocument:xmlns:text:1.0",
+}
 
 CONFIG = """
 [defaults]
@@ -311,6 +319,89 @@ class ResultsTest(unittest.TestCase):  # pylint: disable=too-many-public-methods
         rc, _, err = self.run_main("-b", "lu")
         self.assertEqual(rc, 1)
         self.assertIn("No result found", err)
+
+    # ------------------------------------------------------------ ods
+
+    def ods(self, *args):
+        """Write an ods; its sheets as {name: [[(value, formula, note) per cell] per row]}."""
+        out = self.dir / "out.ods"
+        rc, _, err = self.run_main("--format", "ods", "-o", str(out), "--force", *args)
+        self.assertEqual(rc, 0, err)
+        with zipfile.ZipFile(out) as z:
+            self.assertEqual(z.namelist()[0], "mimetype")
+            self.assertEqual(z.read("mimetype"), res.ods.MIMETYPE.encode())
+            root = ET.fromstring(z.read("content.xml"))
+        sheets = {}
+        for table in root.iter(f"{{{ODS_NS['table']}}}table"):
+            rows = []
+            for tr in table.iter(f"{{{ODS_NS['table']}}}table-row"):
+                row = []
+                for td in tr:
+                    value = td.get(f"{{{ODS_NS['office']}}}value")
+                    texts = [p.text or "" for p in td.findall("text:p", ODS_NS)]
+                    note = td.find("office:annotation", ODS_NS)
+                    row.append((
+                        float(value) if value is not None else "\n".join(texts),
+                        td.get(f"{{{ODS_NS['table']}}}formula"),
+                        "\n".join(p.text or "" for p in note.findall("text:p", ODS_NS))
+                        if note is not None else None,
+                    ))
+                rows.append(row)
+            sheets[table.get(f"{{{ODS_NS['table']}}}name")] = rows
+        return sheets
+
+    def test_ods_layout(self):
+        self.write("2026-01-01", "pb-pesto", "gemm", time=1.0, params={"T0": 64, "T1": 8})
+        self.write("2026-01-01", "pb-pluto", "gemm", time=2.0, params={"T0": 32, "T1": 16},
+                   schedule="static")
+        self.write("2026-01-01", "pb-pluto", "gemm", time=4.0, schedule="guided, 4")
+        self.write("2026-01-01", "pb-pluto", "lu", schedule="static", timeouts=4, timeout=10)
+        self.write("2026-01-01", "pb-pesto", "lu", time=None)
+        self.write("2026-01-01", "pb-pesto", "gemm", size="xl2", time=3.0)
+        sheets = self.ods()
+        self.assertEqual(list(sheets), ["pb xl", "pb xl2"])
+        top, sub, gemm, lu = sheets["pb xl"]
+        self.assertEqual([c[0] for c in top if c[0]],
+                         ["Pluto static", "Pluto guided, 4", "pb-pesto", "Best pesto",
+                          "Speedup over pluto static", "Speedup over pluto guided, 4"])
+        self.assertEqual([c[0] for c in sub[:4]], ["Category", "Benchmark", "Time", "Best Tile Size"])
+        self.assertEqual([c[0] for c in gemm[:8]], ["la", "gemm", 2.0, "32x16", 4.0, "1", 1.0, "64x8"])
+        best, speed_static, speed_guided = gemm[8:]
+        self.assertEqual(best[:2], (1.0, 'of:=IF(COUNT([.G3])=0;"";MIN([.G3]))'))
+        self.assertEqual(speed_static[0], 2.0)
+        self.assertEqual(speed_static[1], 'of:=IF(AND(ISNUMBER([.C3]);ISNUMBER([.I3]);[.I3]<>0);[.C3]/[.I3];"")')
+        self.assertEqual(speed_guided[0], 4.0)
+        # lu: pluto all timed out -> the timeout as time, noted; pesto without result
+        self.assertEqual(lu[0][0], "pb")
+        self.assertEqual(lu[2][0], 10.0)
+        self.assertIn("all timed out", lu[2][2])
+        self.assertEqual(lu[6][0], "")
+        self.assertEqual(lu[6][2].splitlines()[0], "no correct result")
+        self.assertEqual(lu[8][0], "")  # no best pesto, no speedup
+        self.assertEqual(lu[9][0], "")
+
+    def test_ods_long_view(self):
+        self.write("2026-01-01", "pb-pesto", "gemm", time=1.5)
+        (header, row) = self.ods("--view", "long")["runs"]
+        self.assertEqual(header[0][0], "suite")
+        self.assertIn(1.5, [c[0] for c in row])
+        self.assertIn("2026-01-01", [c[0] for c in row])
+
+    def test_ods_output_checks(self):
+        self.write("2026-01-01", "pb-pesto", "gemm", time=1.0)
+        rc, _, err = self.run_main("--format", "ods")
+        self.assertEqual(rc, 2)
+        self.assertIn("--output", err)
+        protected = self.dir / "data_article.ods"
+        rc, _, err = self.run_main("--format", "ods", "-o", str(protected), "--force")
+        self.assertEqual(rc, 2)
+        self.assertIn("refusing", err)
+        self.assertFalse(protected.exists())
+        existing = self.dir / "existing.ods"
+        existing.write_text("keep")
+        rc, _, err = self.run_main("--format", "ods", "-o", str(existing))
+        self.assertEqual(rc, 2)
+        self.assertEqual(existing.read_text(), "keep")
 
 
 if __name__ == "__main__":

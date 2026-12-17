@@ -86,7 +86,16 @@ scripts/article/results.py -s npdp --pick latest   # most recent result instead
 scripts/article/results.py --pick all -b gemm      # every result of gemm, oldest first
 scripts/article/results.py --view long --params    # one line per run, with its parameters
 scripts/article/results.py --format csv > best.csv # for the spreadsheet
+scripts/article/results.py --format ods -o results/article/data_article.generated.ods
 ```
+
+`--format ods -o FILE` writes a spreadsheet, one sheet per suite and size, laid out like the
+"64 threads" sheet of `data_article.ods`: a row per benchmark (Category, Benchmark), Time and
+Best Tile Size (parameters joined by `x`) per experiment and Pluto schedule, then `Best pesto`
+and the speedup over each Pluto schedule, as formulas. A run where every configuration timed
+out gets its timeout as time; markers, stddev, date and failure reasons are cell comments.
+With `--view long` (or `--pick all`) it writes a single `runs` sheet instead. It never writes
+a file named `data_article.ods` and does not overwrite an existing file without `--force`.
 
 When a run (suite, size, experiment, benchmark, schedule) has results on several dates,
 `--pick` chooses which one is shown:
