@@ -79,7 +79,7 @@ class RealConfigTest(unittest.TestCase):
         self.assertEqual(option_eq(a, "--compiler-extra-flags"), "-lm -DPOLYBENCH_TIME -DXL2_DATASET")
         self.assertEqual(option(a, "--output-dump-baseline", 2),
                          ["/pb/utilities/polybench.c", "/pb/linear-algebra/blas/gemm/gemm.c"])
-        self.assertEqual(option(a, "--timeout"), "5")
+        self.assertEqual(option(a, "--timeout"), "7")
         self.assertEqual((option(a, "--perf-nrun"), option(a, "--perf-nmedianrun")), ("40", "20"))
         self.assertEqual(params(a), {"DIV0": "{64,96,128}", "DIV1": "[8,512,pow2]", "DIV2": "[2,512,pow2]"})
         self.assertNotIn("--pluto", a)
@@ -89,12 +89,12 @@ class RealConfigTest(unittest.TestCase):
     def test_no_div2_for_2d_kernels(self):
         r = self.one(experiments=["polybench-pesto"], benches=["atax"], sizes=["xl"])
         self.assertNotIn("DIV2", params(r.argv))
-        self.assertEqual(option(r.argv, "--timeout"), "3")
+        self.assertEqual(option(r.argv, "--timeout"), "4")
 
     def test_npdp_pesto_command(self):
         r = self.one(experiments=["npdp-pesto"], benches=["mcm"], sizes=["xl"])
         a = r.argv
-        self.assertEqual(a[2], "/npdp/mcm/mcm.pesto.xl2.c")
+        self.assertEqual(a[2], "/npdp/mcm/mcm.pesto.c")
         self.assertIn("-DN=8000", option_eq(a, "--compiler-extra-flags"))
         self.assertEqual(option_eq(a, "--output-dump-flags"), "-DNPDP_DUMP")
         self.assertIn("--maxcut-instantiate", a)
@@ -111,14 +111,14 @@ class RealConfigTest(unittest.TestCase):
 
     def test_pluto_command(self):
         runs = expand(self.config, experiments=["polybench-pluto"], benches=["heat-3d"], sizes=["xl2"])
-        self.assertEqual([r.schedule for r in runs], ["guided, 1", "guided, 4", "guided, 8"])
+        self.assertEqual([r.schedule for r in runs], ["static", "dynamic", "guided"])
         a = runs[1].argv
         self.assertEqual(option(a, "--pluto"), "/opt/polycc")
         self.assertEqual(option_eq(a, "--pluto-flags"),
-                         "--tile --parallel --nounroll --prevector --nocloogbacktrack")
-        self.assertEqual(option(a, "--force-omp-schedule"), "guided, 4")
+                         "--tile --parallel --nounroll --prevector --diamond-tile --nocloogbacktrack")
+        self.assertEqual(option(a, "--force-omp-schedule"), "dynamic")
         self.assertEqual(list(params(a)), ["T0", "T1", "T2", "T3"])
-        self.assertTrue(runs[1].log.name == "heat-3d_guided_4.log")
+        self.assertTrue(runs[1].log.name == "heat-3d_dynamic.log")
 
     def test_nocloogbacktrack_only_heat_3d(self):
         r = expand(self.config, experiments=["polybench-pluto"], benches=["jacobi-2d"], sizes=["xl"])[0]

@@ -5,7 +5,7 @@
             "options": {
                 "tile": true,
                 "parallel": true,
-                "prevector": false,
+                "prevector": true,
                 "intratileopt": true,
                 "unrolljam": false,
                 "identity": false,
