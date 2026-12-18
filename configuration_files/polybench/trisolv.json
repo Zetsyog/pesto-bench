@@ -15,10 +15,16 @@
             "transform": [
                 "x = i + j",
                 "y = j"
+            ],
+            "substitute": [
+                { "j": "0" },
+                {},
+                { "j": "i" }
             ]
         },
         {
-            "uuid": "isl-tpz-tiling"
+            "uuid": "isl-tpz-tiling",
+            "clast": { "codegenContext": 1 }
         },
         {
             "uuid": "clast-custom-vec-pragma",

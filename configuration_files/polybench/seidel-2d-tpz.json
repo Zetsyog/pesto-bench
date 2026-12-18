@@ -21,6 +21,7 @@
         },
         {
             "uuid": "isl-tpz-tiling",
+            "clast": { "codegenContext": 3 },
             "useMinVolume": true
         },
         {

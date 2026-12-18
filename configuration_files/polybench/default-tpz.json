@@ -20,7 +20,8 @@
             }
         },
         {
-            "uuid": "isl-tpz-tiling"
+            "uuid": "isl-tpz-tiling",
+            "clast": { "codegenContext": 3 }
         },
         {
             "uuid": "codegen-cloog",

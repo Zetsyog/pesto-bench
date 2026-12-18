@@ -1,7 +1,7 @@
 {
     "passes": [
         { "uuid": "pluto", "options": { "tile": true, "parallel": true, "tile-sizes": [1,1,1,1], "identity": false, "intratileopt": true } },
-        { "uuid": "isl-tpz-tiling", "useMinVolume": true, "reductionTileAboveGap": false },
+        { "uuid": "isl-tpz-tiling", "useMinVolume": true, "reductionTileAboveGap": false, "clast": { "codegenContext": 1 } },
         {
             "uuid": "clast-custom-vec-pragma",
             "pragma": "GCC ivdep"
