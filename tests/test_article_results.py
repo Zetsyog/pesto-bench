@@ -28,6 +28,8 @@ ODS_NS = {
     "text": "urn:oasis:names:tc:opendocument:xmlns:text:1.0",
 }
 
+STYLE_NS = "urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+
 CONFIG = """
 [defaults]
 results_dir = "{results}"
@@ -365,7 +367,7 @@ class ResultsTest(unittest.TestCase):  # pylint: disable=too-many-public-methods
                          ["Pluto static", "Pluto guided, 4", "pb-pesto", "Best pesto",
                           "Speedup over pluto static", "Speedup over pluto guided, 4"])
         self.assertEqual([c[0] for c in sub[:4]], ["Category", "Benchmark", "Time", "Best Tile Size"])
-        self.assertEqual([c[0] for c in gemm[:8]], ["la", "gemm", 2.0, "32x16", 4.0, "1", 1.0, "64x8"])
+        self.assertEqual([c[0] for c in gemm[:8]], ["la", "gemm", 2.0, "32,16", 4.0, "1", 1.0, "64,8"])
         best, speed_static, speed_guided = gemm[8:]
         self.assertEqual(best[:2], (1.0, 'of:=IF(COUNT([.G3])=0;"";MIN([.G3]))'))
         self.assertEqual(speed_static[0], 2.0)
@@ -379,6 +381,31 @@ class ResultsTest(unittest.TestCase):  # pylint: disable=too-many-public-methods
         self.assertEqual(lu[6][2].splitlines()[0], "no correct result")
         self.assertEqual(lu[8][0], "")  # no best pesto, no speedup
         self.assertEqual(lu[9][0], "")
+
+    def test_ods_speedup_style(self):
+        self.write("2026-01-01", "pb-pesto", "gemm", time=1.0)
+        self.write("2026-01-01", "pb-pluto", "gemm", time=2.0, schedule="static")
+        self.write("2026-01-01", "pb-pesto", "gemm", size="xl2", time=1.0)
+        self.write("2026-01-01", "pb-pluto", "gemm", size="xl2", time=2.0, schedule="static")
+        self.ods()
+        with zipfile.ZipFile(self.dir / "out.ods") as z:
+            root = ET.fromstring(z.read("content.xml"))
+            styles = z.read("styles.xml").decode()
+        style_attr = f"{{{ODS_NS['table']}}}style-name"
+        tables = list(root.iter(f"{{{ODS_NS['table']}}}table"))
+        self.assertEqual(len(tables), 2)
+        for index, table in enumerate(tables):
+            _, _, gemm = list(table.iter(f"{{{ODS_NS['table']}}}table-row"))
+            self.assertEqual(list(gemm)[-1].get(style_attr), f"speedup{index}")
+        # LibreOffice applies a style's conditions only on the sheet of their base cell
+        maps = {(m.get(f"{{{STYLE_NS}}}condition"), m.get(f"{{{STYLE_NS}}}apply-style-name"),
+                 m.get(f"{{{STYLE_NS}}}base-cell-address"))
+                for m in root.iter(f"{{{STYLE_NS}}}map")}
+        self.assertEqual(maps, {(cond, target, f"'pb {size}'.A1")
+                                for cond, target in (("cell-content()>1", "Good"), ("cell-content()<1", "Bad"))
+                                for size in ("xl", "xl2")})
+        self.assertIn('style:name="Good"', styles)
+        self.assertIn('style:name="Bad"', styles)
 
     def test_ods_long_view(self):
         self.write("2026-01-01", "pb-pesto", "gemm", time=1.5)

@@ -2,7 +2,7 @@
 
 Used by scripts/article/results.py --format ods. A sheet is a list of rows, a row a list of
 Cell; a cell holds a number or a text, optionally a formula (OpenFormula, with its cached
-value) and a note (shown as a cell comment).
+value), a note (shown as a cell comment) and a style (one of STYLES_USED).
 """
 
 import zipfile
@@ -20,6 +20,7 @@ NS = (
     'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" '
     'xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" '
     'xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" '
+    'xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0" '
     'xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2" '
     'office:version="1.2"'
 )
@@ -32,15 +33,49 @@ MANIFEST = f"""<?xml version="1.0" encoding="UTF-8"?>
 </manifest:manifest>
 """
 
+# Common styles: the targets of the speedup conditional styles must be common styles.
 STYLES = f"""<?xml version="1.0" encoding="UTF-8"?>
-<office:document-styles {NS}><office:styles/></office:document-styles>
+<office:document-styles {NS}><office:styles>
+ <number:number-style style:name="N2">
+  <number:number number:decimal-places="2" number:min-decimal-places="2" number:min-integer-digits="1"/>
+ </number:number-style>
+ <style:style style:name="Good" style:family="table-cell" style:data-style-name="N2">
+  <style:table-cell-properties fo:background-color="#c6efce"/>
+  <style:text-properties fo:color="#006100" fo:font-weight="bold"/>
+ </style:style>
+ <style:style style:name="Bad" style:family="table-cell" style:data-style-name="N2">
+  <style:table-cell-properties fo:background-color="#ffc7ce"/>
+  <style:text-properties fo:color="#9c0006"/>
+ </style:style>
+</office:styles></office:document-styles>
 """
 
-AUTOMATIC_STYLES = """<office:automatic-styles>
- <style:style style:name="bold" style:family="table-cell">
+AUTOMATIC_STYLES = """
+ <style:style style:name="col" style:family="table-column">
+  <style:table-column-properties style:column-width="2.8cm"/>
+ </style:style>
+ <style:style style:name="header" style:family="table-cell">
+  <style:table-cell-properties fo:background-color="#dde4ee" fo:wrap-option="wrap"
+   style:vertical-align="middle" fo:border-bottom="0.5pt solid #7f8ea3"/>
+  <style:paragraph-properties fo:text-align="center"/>
   <style:text-properties fo:font-weight="bold"/>
  </style:style>
-</office:automatic-styles>"""
+"""
+
+
+def speedup_style(index: int, name: str) -> str:
+    """The speedup style of sheet index. LibreOffice applies the conditions of a style only to
+    the sheet of their base cell address (the first sheet without one): a style per sheet."""
+    base = quoteattr("'" + name.replace("'", "''") + "'.A1")
+    return "".join(
+        f' <style:style style:name="speedup{index}" style:family="table-cell" style:data-style-name="N2">\n'
+        + "".join(f'  <style:map style:condition="cell-content(){op}1" style:apply-style-name="{target}"'
+                  f" style:base-cell-address={base}/>\n"
+                  for op, target in (("&gt;", "Good"), ("&lt;", "Bad")))
+        + " </style:style>"
+    )
+
+STYLES_USED = ("header", "speedup")  # header: bold, shaded; speedup: green > 1, red < 1
 
 
 @dataclass
@@ -51,7 +86,7 @@ class Cell:
     formula: Optional[str] = None  # OpenFormula without "of:=", e.g. "MIN([.C3];[.E3])"
     note: Optional[str] = None
     span: int = 1  # columns spanned (merged cells)
-    bold: bool = False
+    style: Optional[str] = None  # one of STYLES_USED
 
 
 @dataclass
@@ -81,10 +116,13 @@ def _number(value: Union[float, int]) -> str:
     return repr(float(value)) if isinstance(value, float) else str(value)
 
 
-def _cell_xml(cell: Cell) -> str:
+def _cell_xml(cell: Cell, sheet_index: int) -> str:
     attrs = []
-    if cell.bold:
-        attrs.append('table:style-name="bold"')
+    if cell.style:
+        if cell.style not in STYLES_USED:
+            raise ValueError(f"unknown cell style {cell.style!r}")
+        name = f"speedup{sheet_index}" if cell.style == "speedup" else cell.style
+        attrs.append(f'table:style-name="{name}"')
     if cell.span > 1:
         attrs.append(f'table:number-columns-spanned="{cell.span}"')
     if cell.formula:
@@ -112,13 +150,15 @@ def _cell_xml(cell: Cell) -> str:
 def content_xml(sheets: list[Sheet]) -> str:
     """The content.xml of the document."""
     parts = [f'<?xml version="1.0" encoding="UTF-8"?>\n<office:document-content {NS}>',
-             AUTOMATIC_STYLES, "<office:body><office:spreadsheet>"]
-    for sheet in sheets:
+             "<office:automatic-styles>", AUTOMATIC_STYLES,
+             *(speedup_style(i, sheet.name) for i, sheet in enumerate(sheets)),
+             "</office:automatic-styles>", "<office:body><office:spreadsheet>"]
+    for index, sheet in enumerate(sheets):
         ncols = max((sum(c.span for c in row) for row in sheet.rows), default=1) or 1
         parts.append(f"<table:table table:name={quoteattr(sheet.name)}>")
-        parts.append(f'<table:table-column table:number-columns-repeated="{ncols}"/>')
+        parts.append(f'<table:table-column table:style-name="col" table:number-columns-repeated="{ncols}"/>')
         for row in sheet.rows:
-            parts.append("<table:table-row>" + "".join(_cell_xml(c) for c in row)
+            parts.append("<table:table-row>" + "".join(_cell_xml(c, index) for c in row)
                          + ("" if row else "<table:table-cell/>") + "</table:table-row>")
         parts.append("</table:table>")
     parts.append("</office:spreadsheet></office:body></office:document-content>\n")

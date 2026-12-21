@@ -545,8 +545,8 @@ def categories(config: dict, suite: str) -> dict[str, str]:
 
 
 def tile_size(params: dict) -> str:
-    """Parameter values in their order: 64x128x16."""
-    return "x".join(str(v) for v in params.values())
+    """Parameter values in their order: 64,128,16."""
+    return ",".join(str(v) for v in params.values())
 
 
 def _float(value: Any) -> Optional[float]:
@@ -600,16 +600,16 @@ def ods_sheets(entries: list[Entry], config: dict, order: Order, noise: float) -
         for size in sorted({e.key[1] for e in mine}, key=lambda z: order("size", z)):
             cells = {(e.key[3], (e.key[2], e.key[4])): e for e in mine if e.key[1] == size}
             benches = sorted({b for b, _ in cells}, key=lambda b: order("bench", b))
-            top = [ods.Cell(), ods.Cell()]
-            sub = [ods.Cell("Category", bold=True), ods.Cell("Benchmark", bold=True)]
+            top = [ods.Cell(style="header"), ods.Cell(style="header")]
+            sub = [ods.Cell("Category", style="header"), ods.Cell("Benchmark", style="header")]
             for col in columns:
-                top.append(ods.Cell(label(col), span=2, bold=True))
-                sub += [ods.Cell("Time", bold=True), ods.Cell("Best Tile Size", bold=True)]
+                top.append(ods.Cell(label(col), span=2, style="header"))
+                sub += [ods.Cell("Time", style="header"), ods.Cell("Best Tile Size", style="header")]
             if summary:
-                top += [ods.Cell("Best pesto", bold=True)]
-                top += [ods.Cell(f"Speedup over {label(columns[i]).lower()}", bold=True)
+                top += [ods.Cell("Best pesto", style="header")]
+                top += [ods.Cell(f"Speedup over {label(columns[i]).lower()}", style="header")
                         for i in pluto_cols]
-                sub += [ods.Cell() for _ in range(1 + len(pluto_cols))]
+                sub += [ods.Cell(style="header") for _ in range(1 + len(pluto_cols))]
             rows = [top, sub]
             for bench in benches:
                 n = len(rows)
@@ -630,7 +630,7 @@ def ods_sheets(entries: list[Entry], config: dict, order: Order, noise: float) -
                         pv = row[time_col(i)].value
                         ok = isinstance(pv, (int, float)) and best != "" and best != 0
                         row.append(ods.Cell(
-                            pv / best if ok else "",
+                            pv / best if ok else "", style="speedup",
                             formula=f'IF(AND(ISNUMBER({p});ISNUMBER({b});{b}<>0);{p}/{b};"")',
                         ))
                 rows.append(row)
@@ -644,7 +644,7 @@ def ods_long_sheet(table: Table) -> list:
         value = _float(text) if text and text[0] in "0123456789.-" else None
         return ods.Cell(text if value is None else value)
 
-    rows = [[ods.Cell(h, bold=True) for h in table.header]]
+    rows = [[ods.Cell(h, style="header") for h in table.header]]
     rows += [[cell(c) for c in row] for row in table.rows]
     return [ods.Sheet("runs", rows)]
 

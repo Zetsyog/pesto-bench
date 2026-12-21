@@ -91,8 +91,9 @@ scripts/article/results.py --format ods -o results/article/data_article.generate
 
 `--format ods -o FILE` writes a spreadsheet, one sheet per suite and size, laid out like the
 "64 threads" sheet of `data_article.ods`: a row per benchmark (Category, Benchmark), Time and
-Best Tile Size (parameters joined by `x`) per experiment and Pluto schedule, then `Best pesto`
-and the speedup over each Pluto schedule, as formulas. A run where every configuration timed
+Best Tile Size (parameters joined by `,`) per experiment and Pluto schedule, then `Best pesto`
+and the speedup over each Pluto schedule, as formulas. Speedups show two decimals and are
+conditionally formatted: green above 1, red below 1. A run where every configuration timed
 out gets its timeout as time; markers, stddev, date and failure reasons are cell comments.
 With `--view long` (or `--pick all`) it writes a single `runs` sheet instead. It never writes
 a file named `data_article.ods` and does not overwrite an existing file without `--force`.
