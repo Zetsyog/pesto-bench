@@ -11,7 +11,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PESTO_DIR="${ROOT_DIR}/pesto"
 PESTO_BUILD_DIR="${PESTO_DIR}/build"
 PESTO_GIT="https://gitlab.inria.fr/crossett/pesto.git"
-PESTO_TAG="v1.0.0-rc.1"
+PESTO_TAG="b9cf68e5feb64eafabff16a175c9ffde12e1fd4d"
 
 PLUTO_DIR="${ROOT_DIR}/pluto"
 PLUTO_VERSION=0.13.0
