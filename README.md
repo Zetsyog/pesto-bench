@@ -46,6 +46,7 @@ NPDP_Bench commit) are at the top of `scripts/fetch_deps.sh`.
 | `env/` | OpenMP environments for the runs (`OMP_NUM_THREADS`, `OMP_PLACES`, ...) |
 | `patches/` | patches applied to Pluto when it is built, and to PolyBench when it is fetched |
 | `experiments/article.toml`, `scripts/article/run.py` | the article experiments: one config, one runner ([doc](doc/Experiments.md)) |
+| `scripts/article/loadbalance.py`, `tools/loadbalance/` | load-balance evaluation of the best configuration of each article run: instrumentation, LIKWID counters, report ([doc](doc/LoadBalance.md)) |
 | `polybench_data.json` | PolyBench dataset sizes and FLOP counts (used by `gen_plot.py`) |
 
 ## PolyBench

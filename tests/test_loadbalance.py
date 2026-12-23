@@ -1,0 +1,377 @@
+"""scripts/article/loadbalance.py and tools/loadbalance/: best configurations, instrumentation,
+loadbalance.h indicators, LIKWID CSV parsing and report."""
+
+import argparse
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from pathlib import Path
+
+from support import ROOT
+
+from loadbalance import likwid_csv
+from loadbalance.instrument import (
+    InstrumentError,
+    instrument_likwid,
+    instrument_regions,
+    join_for_headers,
+    split_clauses,
+)
+
+SCRIPT = ROOT / "scripts" / "article" / "loadbalance.py"
+_spec = importlib.util.spec_from_file_location("article_loadbalance", SCRIPT)
+lb = importlib.util.module_from_spec(_spec)
+sys.modules["article_loadbalance"] = lb
+_spec.loader.exec_module(lb)
+
+AWK_SCRIPT = ROOT / "pesto" / "utilities" / "load-balance-evaluation" / "instrument_omp.awk"
+LB_HEADER = ROOT / "tools" / "loadbalance" / "loadbalance.h"
+
+CONFIG = """
+[defaults]
+results_dir = "{results}"
+
+[suite.pb]
+root = "/pb"
+pluto_schedules = ["static", "dynamic"]
+sizes.xl = {{}}
+
+[experiment.pb-pesto]
+suite = "pb"
+tool = "pesto"
+benchmarks = ["la/gemm", "lu"]
+
+[experiment.pb-pluto]
+suite = "pb"
+tool = "pluto"
+benchmarks = ["la/gemm", "lu"]
+"""
+
+
+def perf_record(params, tm, n=4, error=None):
+    return {"params": params, "times": [tm] * n, "trimmed_mean": tm, "stddev_pct": 1.0, "error": error}
+
+
+class BestTest(unittest.TestCase):
+    """The manifest keeps the best re-measured configuration, never the sweep's fastest."""
+
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()  # pylint: disable=consider-using-with
+        self.results = Path(self._dir.name) / "results"
+        config_path = Path(self._dir.name) / "c.toml"
+        config_path.write_text(CONFIG.format(results=self.results))
+        self.config = lb.article.load_config(config_path)
+
+    def tearDown(self):
+        self._dir.cleanup()
+
+    def write(self, date, exp, bench, sweep, perf, best, schedule=None, nmedian=2, interrupted=False):
+        stem = lb.stem_of(bench, schedule)
+        path = self.results / date / "pb" / "xl" / exp / f"{stem}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "version": 1,
+            "interrupted": interrupted,
+            "options": {"pluto": {"enabled": exp.endswith("pluto")}, "force_omp_schedule": schedule,
+                        "perf_nrun": 4, "perf_nmedianrun": nmedian},
+            "sweep": [{"params": p, "time": t, "error": None} for p, t in sweep],
+            "perf": perf,
+            "comparison": {"runs": [{"params": r["params"], "equal": True} for r in perf]},
+            "best": {"params": best, "trimmed_mean": 1.0} if best else None,
+            "best_correct": (
+                {"params": best, "trimmed_mean": next(r["trimmed_mean"] for r in perf if r["params"] == best)}
+                if best else None
+            ),
+        }))
+        return path
+
+    def entries(self, **kw):
+        args = argparse.Namespace(suite=[], experiment=[], bench=[], size=[], schedule=[],
+                                  results_dir=None, include_interrupted=False, **kw)
+        return lb.best_entries(self.config, args)
+
+    def test_perf_best_not_sweep_best(self):
+        fast_sweep, best_perf = {"T": 1}, {"T": 2}
+        self.write("2026-01-01", "pb-pesto", "gemm",
+                   sweep=[(fast_sweep, 0.5), (best_perf, 0.6)],
+                   perf=[perf_record(fast_sweep, 0.9), perf_record(best_perf, 0.7)],
+                   best=best_perf)
+        (entry,), skipped = self.entries()
+        self.assertEqual(skipped, [])
+        self.assertEqual(entry["params"], best_perf)
+        self.assertEqual(entry["trimmed_mean"], 0.7)
+
+    def test_lowest_trimmed_mean_over_dates(self):
+        self.write("2026-01-01", "pb-pluto", "gemm", [({"T": 1}, 1.0)], [perf_record({"T": 1}, 1.0)],
+                   {"T": 1}, schedule="static")
+        self.write("2026-01-02", "pb-pluto", "gemm", [({"T": 3}, 0.1)], [perf_record({"T": 3}, 2.0)],
+                   {"T": 3}, schedule="static")
+        self.write("2026-01-02", "pb-pluto", "gemm", [({"T": 4}, 0.1)], [perf_record({"T": 4}, 0.8)],
+                   {"T": 4}, schedule="dynamic")
+        entries, _ = self.entries()
+        got = {e["schedule"]: (e["params"], e["date"]) for e in entries}
+        self.assertEqual(got, {"static": ({"T": 1}, "2026-01-01"), "dynamic": ({"T": 4}, "2026-01-02")})
+
+    def test_incomplete_perf_record_is_skipped(self):
+        self.write("2026-01-01", "pb-pesto", "gemm", [({"T": 1}, 1.0)],
+                   [perf_record({"T": 1}, 1.0, n=1)], {"T": 1}, nmedian=2)
+        entries, (skip,) = self.entries()
+        self.assertEqual(entries, [])
+        self.assertIn("fewer than perf_nmedianrun", skip["reason"])
+
+    def test_no_correct_result_is_skipped(self):
+        self.write("2026-01-01", "pb-pesto", "lu", [({"T": 1}, 1.0)], [], None)
+        entries, (skip,) = self.entries()
+        self.assertEqual(entries, [])
+        self.assertEqual(skip["bench"], "lu")
+
+    def test_interrupted_runs_are_ignored_by_default(self):
+        self.write("2026-01-01", "pb-pesto", "gemm", [({"T": 1}, 1.0)], [perf_record({"T": 1}, 1.0)],
+                   {"T": 1}, interrupted=True)
+        self.assertEqual(self.entries()[0], [])
+        args = argparse.Namespace(suite=[], experiment=[], bench=[], size=[], schedule=[],
+                                  results_dir=None, include_interrupted=True)
+        self.assertEqual(len(lb.best_entries(self.config, args)[0]), 1)
+
+
+class OptionsTest(unittest.TestCase):
+    def test_strip_options(self):
+        argv = ["a.c", "--log-file", "x.log", "-o", "x.json", "--save-incorrect", "f",
+                "--timeout", "5", "--compiler-extra-flags=-lm"]
+        self.assertEqual(lb.strip_options(argv), ["a.c", "--timeout", "5", "--compiler-extra-flags=-lm"])
+
+    def test_changed_options_ignore_paths(self):
+        sweep = {"compiler_extra_flags": ["-I", "/home/a/pb/utilities", "-DREAD_FROM_INPUT_FILE=/x/y/c.bin"],
+                 "pluto": {"enabled": True, "binary": "/a/polycc", "flags": ["--tile"]}}
+        same = {"compiler_extra_flags": ["-I", "/home/b/other/utilities", "-DREAD_FROM_INPUT_FILE=/z/c.bin"],
+                "pluto": {"enabled": True, "binary": "/b/polycc", "flags": ["--tile"]}}
+        self.assertEqual(lb.changed_options(same, sweep), [])
+        other = same | {"pluto": {"enabled": True, "binary": "/b/polycc", "flags": ["--tile", "--parallel"]}}
+        self.assertEqual(lb.changed_options(other, sweep), ["pluto"])
+
+
+PESTO_LIKE = """\
+int main(void) {
+  polybench_start_instruments;
+  kernel();
+  polybench_stop_instruments;
+  return 0;
+}
+void kernel(void) {
+#pragma omp parallel for firstprivate(lbp, ubp,    \\
+\t\t\t\t\t\t  TARGET_VOL_L1)                 \\
+\tnum_threads(min(NTHREADS, ubzt2 + 1)) private(  \\
+\t\tt1, t2)
+\tfor (zt2 = lbp; zt2 <= ubp; zt2++) {
+\t\tfor (t1 = ((lbt1) > (1) ? (lbt1) : (1));
+\t\t     t1 <= ((ubt1) < (N) ? (ubt1) : (N)); t1++)
+\t\t{
+\t\t\tA[t1] += 1; /* } */
+\t\t}
+\t}
+\tx = 1;
+}
+"""
+
+
+class InstrumentTest(unittest.TestCase):
+    def test_split_clauses(self):
+        self.assertEqual(
+            split_clauses(" private(a, f(b))  num_threads(min(N, x + 1)) nowait schedule(dynamic, 4)"),
+            ["private(a, f(b))", "num_threads(min(N, x + 1))", "nowait", "schedule(dynamic, 4)"],
+        )
+        with self.assertRaises(InstrumentError):
+            split_clauses("private(a")
+
+    def test_join_for_headers(self):
+        joined = join_for_headers(PESTO_LIKE)
+        self.assertIn("for (t1 = ((lbt1) > (1) ? (lbt1) : (1)); t1 <= ((ubt1) < (N) ? (ubt1) : (N)); t1++) {",
+                      joined)
+        self.assertEqual(join_for_headers("for (i = 0; i < n; i++) {\n}"), "for (i = 0; i < n; i++) {\n}")
+
+    def test_regions_split_parallel_and_for_clauses(self):
+        text, names = instrument_regions(join_for_headers(PESTO_LIKE))
+        self.assertEqual(names, ["r0"])
+        lines = [ln.strip() for ln in text.split("\n")]
+        par = lines.index("#pragma omp parallel num_threads(min(NTHREADS, ubzt2 + 1))")
+        self.assertEqual(lines[par + 1 : par + 3], ["{", 'LIKWID_MARKER_START("r0");'])
+        self.assertEqual(lines[par + 3],
+                         "#pragma omp for firstprivate(lbp, ubp, TARGET_VOL_L1) private( t1, t2) nowait")
+        stop = lines.index('LIKWID_MARKER_STOP("r0");')
+        self.assertEqual(lines[stop - 1], "}")  # end of the zt2 loop
+        self.assertEqual(lines[stop + 1], "}")  # end of the parallel region
+        self.assertEqual(lines[stop + 2], "x = 1;")
+
+    def test_kernel_markers(self):
+        text, names = instrument_likwid(PESTO_LIKE, kernel=True, regions=False)
+        self.assertEqual(names, ["kernel"])
+        body = text[text.index("int main"):]
+        order = [body.index(s) for s in (
+            "LIKWID_MARKER_INIT", "polybench_start_instruments", 'LIKWID_MARKER_START("kernel")',
+            "kernel();", 'LIKWID_MARKER_STOP("kernel")', "polybench_stop_instruments",
+            "LIKWID_MARKER_CLOSE")]
+        self.assertEqual(order, sorted(order))
+        self.assertTrue(text.startswith("#ifdef LIKWID_PERFMON"))
+
+    def test_kernel_markers_need_timer_pair(self):
+        with self.assertRaises(InstrumentError):
+            instrument_likwid("int main(void) { return 0; }", kernel=True, regions=False)
+
+
+PROGRAM = """\
+#include <stdio.h>
+#include <omp.h>
+double a[200];
+int main(void) {
+  int i, j;
+  polybench_start_instruments;
+  #pragma omp parallel for private(j) num_threads(2)
+  for (i = 0; i < 100; i++) {
+    for (j = 0;
+         j < 100; j++)
+    {
+      a[i] += j;
+    }
+  }
+  #pragma omp parallel for private(j)
+  for (i = 0; i < 100; i++) {
+    for (j = 0; j < i; j++) {
+      a[i] += j;
+    }
+  }
+  polybench_stop_instruments;
+  printf("%f\\n", 0.5);
+  return 0;
+}
+"""
+
+
+@unittest.skipUnless(shutil.which("gcc") and shutil.which("awk") and AWK_SCRIPT.exists(),
+                     "needs gcc, awk and Pesto's instrument_omp.awk")
+class HeaderTest(unittest.TestCase):
+    """instrument_omp.awk + tools/loadbalance/loadbalance.h on a small OpenMP program."""
+
+    def run_program(self, *defines):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            src = d / "k.c"
+            src.write_text("#define polybench_start_instruments\n#define polybench_stop_instruments\n"
+                           + join_for_headers(PROGRAM))
+            out = subprocess.run(["awk", "-f", str(AWK_SCRIPT), str(src)], capture_output=True,
+                                 text=True, check=True).stdout
+            (d / "k.lb.c").write_text(out)
+            shutil.copy2(LB_HEADER, d)
+            subprocess.run(["gcc", "-O2", "-fopenmp", *defines, "k.lb.c", "-o", "k"], cwd=d, check=True)
+            proc = subprocess.run(["./k"], cwd=d, capture_output=True, text=True, check=True,
+                                  env={**os.environ, "OMP_NUM_THREADS": "4"})
+            self.assertEqual(proc.stdout.strip(), "0.500000")
+            return lb.lb_report(proc.stderr)
+
+    def test_volume(self):
+        r = self.run_program("-DPESTO_LOADBALANCE")
+        self.assertFalse(r["time_only"])
+        self.assertEqual(r["total_points"], 100 * 100 + 99 * 100 // 2)  # multi-line header counted
+        self.assertEqual(r["uncounted"], 0)
+        self.assertEqual((r["regions"], r["team_min"], r["team_max"], r["P"]), (2, 2, 4, 4))
+        self.assertEqual(r["front0_balance"], 1.0)  # 2 threads, equal halves...
+        self.assertLess(r["util64_volume"], r["balance_volume"])  # ...but 2 of 4 cores idle
+
+    def test_time_only(self):
+        r = self.run_program("-DPESTO_LOADBALANCE", "-DPESTO_LB_TIME_ONLY")
+        self.assertTrue(r["time_only"])
+        self.assertNotIn("total_points", r)
+        self.assertGreater(r["balance_time"], 0)
+
+    def test_off_is_a_no_op(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            out = subprocess.run(["awk", "-f", str(AWK_SCRIPT), "-"], input=PROGRAM,
+                                 capture_output=True, text=True, check=True).stdout
+            (d / "k.c").write_text("#define polybench_start_instruments\n#define polybench_stop_instruments\n" + out)
+            shutil.copy2(LB_HEADER, d)
+            subprocess.run(["gcc", "-O2", "-fopenmp", "k.c", "-o", "k"], cwd=d, check=True)
+            proc = subprocess.run(["./k"], cwd=d, capture_output=True, text=True, check=True)
+            self.assertNotIn("[loadbalance", proc.stderr)
+
+
+# a likwid-perfctr -m -o out.csv file (likwid 5), two CPUs, one region
+LIKWID_CSV = """\
+STRUCT,Info,5
+CPU name:,Test CPU
+CPU type:,Test
+CPU clock:,2.00 GHz
+TABLE,Region kernel,Group 1 Raw,CLOCK,6
+Region Info,HWThread 0,HWThread 1
+RDTSC Runtime [s],2.000000,1.000000
+call count,1,1
+Event,Counter,HWThread 0,HWThread 1
+INSTR_RETIRED_ANY,FIXC0,400,100
+CPU_CLK_UNHALTED_CORE,FIXC1,4000,1000
+TABLE,Region kernel,Group 1 Raw Stat,CLOCK,3
+Event,Counter,Sum,Min,Max,Avg
+INSTR_RETIRED_ANY STAT,FIXC0,500,100,400,250
+CPU_CLK_UNHALTED_CORE STAT,FIXC1,5000,1000,4000,2500
+TABLE,Region kernel,Group 1 Metric,CLOCK,3
+Metric,HWThread 0,HWThread 1
+Runtime (RDTSC) [s],2.000000,1.000000
+DP [MFLOP/s],100,-
+TABLE,Region kernel,Group 1 Metric Stat,CLOCK,2
+Metric,Sum,Min,Max,Avg
+Runtime (RDTSC) [s] STAT,3,1,2,1.5
+"""
+
+
+class LikwidCsvTest(unittest.TestCase):
+    def test_parse_and_summarize(self):
+        (reg,) = likwid_csv.parse(LIKWID_CSV).values()
+        self.assertEqual((reg.name, reg.group, reg.cpus), ("kernel", "CLOCK", [0, 1]))
+        self.assertEqual(reg.raw["CPU_CLK_UNHALTED_CORE"], [4000.0, 1000.0])
+        self.assertNotIn("CPU_CLK_UNHALTED_CORE STAT", reg.raw)
+        self.assertEqual(reg.metric["DP [MFLOP/s]"], [100.0, None])
+        s = likwid_csv.summarize(reg)
+        self.assertEqual(s["busy_event"], "CPU_CLK_UNHALTED_CORE")
+        self.assertAlmostEqual(s["busy_balance"], 2500 / 4000)
+        self.assertAlmostEqual(s["runtime_balance"], 0.75)
+        self.assertEqual(s["runtime_max"], 2.0)
+        self.assertAlmostEqual(s["flops_total"], 2e8)
+        self.assertAlmostEqual(s["flops_balance"], 0.5)
+        self.assertEqual(s["events"]["INSTR_RETIRED_ANY"]["sum"], 500)
+
+    def test_balance(self):
+        self.assertEqual(likwid_csv.balance([1.0, 1.0]), 1.0)
+        self.assertEqual(likwid_csv.balance([2.0, 0.0, None, 2.0]), 0.5)
+        self.assertIsNone(likwid_csv.balance([0.0, None]))
+
+
+class ReportTest(unittest.TestCase):
+    def summary(self, exp, schedule, points, uncounted=0):
+        return {
+            "entry": {"suite": "pb", "size": "xl", "experiment": exp, "bench": "gemm",
+                      "schedule": schedule, "params": {"T": 1}, "trimmed_mean": 1.0},
+            "variants": {"volume": {"median": {"total_points": points, "balance_volume": 0.9,
+                                               "uncounted": uncounted, "team_min": 2, "team_max": 64}}},
+        }
+
+    def test_notes(self):
+        with tempfile.TemporaryDirectory() as d:
+            config_path = Path(d) / "c.toml"
+            config_path.write_text(CONFIG.format(results=d))
+            order = lb.results.Order(lb.article.load_config(config_path))
+        rows = lb.report_rows(
+            [self.summary("pb-pluto", "static", 10), self.summary("pb-pesto", None, 12, uncounted=3)],
+            ["balance_volume", "team"], order,
+        )
+        self.assertEqual([r[1][3] for r in rows], ["pb-pesto", "pb-pluto"])  # config order
+        self.assertIn("uncounted regions", rows[0][2])
+        self.assertIn("total points differ", rows[1][2])
+        self.assertEqual(rows[1][1][-2:], [0.9, "2..64"])
+
+
+if __name__ == "__main__":
+    unittest.main()
