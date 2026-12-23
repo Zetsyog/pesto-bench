@@ -7,7 +7,7 @@ import random
 import statistics
 import sys
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Optional
 
@@ -37,9 +37,69 @@ from .transforms import (
     FTRunBuilderInsertIncludes,
     FTRunBuilderStepGenMaxcut,
     FTRunBuilderStepOmpSchedule,
+    FTRunBuilderTransform,
 )
 
 logger = logging.getLogger("finetune")
+
+
+def build_ftrun(
+    options: FTOptions,
+    params: tuple[FTParamInstance, ...],
+    extra_flags: Optional[list[str]] = None,
+    pre_compile: Sequence[FTRunBuilderTransform] = (),
+) -> FTRun:
+    """Build the run of one configuration from the given options.
+
+    Every run (sweep, performance measurement and output comparison) is
+    built here so they all go through the same transformations.
+    `extra_flags` are added to the compiler extra flags (e.g. dump flags).
+    `pre_compile` transforms are applied last, just before compilation
+    (e.g. instrumentation, scripts/article/loadbalance.py).
+    """
+    builder = (
+        FTRunBuilder(options.work_dir)
+        .from_sources(options.sources)
+        .with_params(params)
+    )
+
+    if options.pluto_enabled:
+        assert options.pluto_bin is not None
+        builder.pluto(
+            pluto_bin=options.pluto_bin,
+            pluto_flags=options.pluto_flags,
+            custom_vec_pragma=options.pluto_custom_vec_pragma,
+        )
+    if options.force_omp_schedule:
+        builder.add_transform(FTRunBuilderStepOmpSchedule(options.force_omp_schedule))
+
+    if len(options.additional_includes) > 0:
+        builder.add_transform(FTRunBuilderInsertIncludes(options.additional_includes))
+
+    if options.gen_maxcut_script:
+        builder.add_transform(
+            FTRunBuilderStepGenMaxcut(
+                options.gen_maxcut_script,
+                instantiate=options.maxcut_instantiate,
+                explicit_values=options.maxcut_params,
+                probe_compile=(
+                    options.compiler_binary,
+                    options.compiler_cflags,
+                    options.compiler_extra_flags,
+                ),
+            )
+        )
+
+    for transform in pre_compile:
+        builder.add_transform(transform)
+
+    builder.compile(
+        compiler_bin=options.compiler_binary,
+        cflags=options.compiler_cflags,
+        extra_flags=options.compiler_extra_flags + (extra_flags or []),
+        set_parameters_macro=True,
+    )
+    return builder.build()
 
 
 def _params_str(params: tuple[FTParamInstance, ...]) -> str:
@@ -196,57 +256,8 @@ class FTExperiment(DynamicSearchMixin):
         params: tuple[FTParamInstance, ...],
         extra_flags: Optional[list[str]] = None,
     ) -> FTRun:
-        """Create an FTRun instance from the given options.
-
-        Every run (sweep, performance measurement and output comparison) is
-        built here so they all go through the same transformations.
-        `extra_flags` are added to the compiler extra flags (e.g. dump flags).
-        """
-        builder = (
-            FTRunBuilder(options.work_dir)
-            .from_sources(options.sources)
-            .with_params(params)
-        )
-
-        if options.pluto_enabled:
-            assert options.pluto_bin is not None
-            builder.pluto(
-                pluto_bin=options.pluto_bin,
-                pluto_flags=options.pluto_flags,
-                custom_vec_pragma=options.pluto_custom_vec_pragma,
-            )
-        if options.force_omp_schedule:
-            builder.add_transform(
-                FTRunBuilderStepOmpSchedule(options.force_omp_schedule)
-            )
-
-        if len(options.additional_includes) > 0:
-            builder.add_transform(
-                FTRunBuilderInsertIncludes(options.additional_includes)
-            )
-
-        if options.gen_maxcut_script:
-            builder.add_transform(
-                FTRunBuilderStepGenMaxcut(
-                    options.gen_maxcut_script,
-                    instantiate=options.maxcut_instantiate,
-                    explicit_values=options.maxcut_params,
-                    probe_compile=(
-                        options.compiler_binary,
-                        options.compiler_cflags,
-                        options.compiler_extra_flags,
-                    ),
-                )
-            )
-
-        builder.compile(
-            compiler_bin=options.compiler_binary,
-            cflags=options.compiler_cflags,
-            extra_flags=options.compiler_extra_flags + (extra_flags or []),
-            set_parameters_macro=True,
-        )
-
-        ftrun = builder.build()
+        """Create an FTRun instance from the given options (see build_ftrun)."""
+        ftrun = build_ftrun(options, params, extra_flags)
         if self._recording_sweep:
             ftrun.on_result = self._record_sweep
         return ftrun

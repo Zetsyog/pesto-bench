@@ -414,10 +414,10 @@ class FTOptions:
 
         return parser
 
-    def parse(self) -> None:
-        """Parse the command line arguments and initialize the options."""
+    def parse(self, argv: Optional[list[str]] = None) -> None:
+        """Parse the command line arguments (default: sys.argv) and initialize the options."""
 
-        ns = self.parser.parse_args()
+        ns = self.parser.parse_args(argv)
 
         self.sources = ns.sources
         self.log_output = ns.log_output
