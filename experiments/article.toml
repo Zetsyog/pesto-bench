@@ -76,7 +76,7 @@ N_small = 8000
 suite = "polybench"
 tool = "pesto"
 source = "{bench}.hybrid.c"
-timeout = { xl = 4, xl2 = 7 }
+timeout = 10
 benchmarks = [
     "datamining/correlation",
     "datamining/covariance",
@@ -102,7 +102,7 @@ params_3d = { DIV2 = "[2,512,pow2]" }
 suite = "polybench"
 tool = "pesto"
 source = { xl = "{bench}.tpz.c", xl2 = "{bench}.tpz.c" }
-timeout = { xl = 4, xl2 = 7 }
+timeout = 10
 gen_maxcut = true
 benchmarks = [
     "stencils/fdtd-2d",
@@ -201,7 +201,7 @@ params.xl = { DIV0 = "[2,512,pow2]", DIV1 = "[8,512,pow2]", DIV2 = "[2,512,pow2]
 [experiment.npdp-pluto]
 suite = "npdp"
 tool = "pluto"
-timeout = { l = 3, xl = 7 }
+timeout = { l = 5, xl = 7 }
 pluto_flags = "--tile --parallel --diamond-tile --nounroll --prevector"
 benchmarks = ["counting", "counting_im", "mcm", "knuth", "triang", "nussinov", "mcc", "nw", "sw"]
 params = { T0 = "[2,512,pow2]", T1 = "[2,512,pow2]", T2 = "[2,512,pow2]" }

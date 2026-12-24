@@ -79,7 +79,7 @@ class RealConfigTest(unittest.TestCase):
         self.assertEqual(option_eq(a, "--compiler-extra-flags"), "-lm -DPOLYBENCH_TIME -DXL2_DATASET")
         self.assertEqual(option(a, "--output-dump-baseline", 2),
                          ["/pb/utilities/polybench.c", "/pb/linear-algebra/blas/gemm/gemm.c"])
-        self.assertEqual(option(a, "--timeout"), "7")
+        self.assertEqual(option(a, "--timeout"), "10")
         self.assertEqual((option(a, "--perf-nrun"), option(a, "--perf-nmedianrun")), ("40", "20"))
         self.assertEqual(params(a), {"DIV0": "{64,96,128}", "DIV1": "[8,512,pow2]", "DIV2": "[2,512,pow2]"})
         self.assertNotIn("--pluto", a)
@@ -89,7 +89,7 @@ class RealConfigTest(unittest.TestCase):
     def test_no_div2_for_2d_kernels(self):
         r = self.one(experiments=["polybench-pesto"], benches=["atax"], sizes=["xl"])
         self.assertNotIn("DIV2", params(r.argv))
-        self.assertEqual(option(r.argv, "--timeout"), "4")
+        self.assertEqual(option(r.argv, "--timeout"), "10")
 
     def test_npdp_pesto_command(self):
         r = self.one(experiments=["npdp-pesto"], benches=["mcm"], sizes=["xl"])
