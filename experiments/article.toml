@@ -72,7 +72,8 @@ N_small = 8000
 
 # ---------------------------------------------------------------- experiments
 
-[experiment.polybench-pesto]
+# hybrid tiling: algebraic + rectangular
+[experiment.polybench-pesto-hybrid]
 suite = "polybench"
 tool = "pesto"
 source = "{bench}.hybrid.c"
@@ -97,6 +98,38 @@ benchmarks = [
 ]
 params = { DIV0 = "{64,96,128}", DIV1 = "[8,512,pow2]" }
 params_3d = { DIV2 = "[2,512,pow2]" }
+
+# algebraic tiling only (ablation of polybench-pesto-hybrid): every DIVk divides
+# the volume of the enclosing tile, so DIV1/DIV2 are tile counts, not tile sizes
+[experiment.polybench-pesto-atiling]
+suite = "polybench"
+tool = "pesto"
+source = "{bench}.pesto.c"
+timeout = 10
+benchmarks = [
+    "datamining/correlation",
+    "datamining/covariance",
+    "linear-algebra/blas/gemm",
+    "linear-algebra/blas/gemver",
+    "linear-algebra/blas/gesummv",
+    "linear-algebra/blas/syr2k",
+    "linear-algebra/blas/syrk",
+    "linear-algebra/blas/trmm",
+    "linear-algebra/kernels/2mm",
+    "linear-algebra/kernels/3mm",
+    "linear-algebra/kernels/atax",
+    "linear-algebra/kernels/bicg",
+    "linear-algebra/kernels/doitgen",
+    "linear-algebra/kernels/mvt",
+    "linear-algebra/solvers/gramschmidt",
+    "medley/deriche",
+]
+params = { DIV0 = "{64,96,128}", DIV1 = "[2,256,pow2]" }
+params_3d = { DIV2 = "[2,256,pow2]" }
+
+# deriche: only DIV0 and DIV1 appear in the generated code
+[experiment.polybench-pesto-atiling.bench.deriche]
+params = { DIV2 = "" }
 
 [experiment.polybench-pesto-tpz]
 suite = "polybench"

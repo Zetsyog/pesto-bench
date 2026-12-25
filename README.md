@@ -69,9 +69,9 @@ PB=configuration_files/polybench
 gen() { scripts/polybench/gen_pesto.sh "$PB/$1" "$2" "$POLYBENCH_DIR/$3"; }
 ```
 
-**`<bench>.pesto.c`**: algebraic tiling only (read by
-`vectorization_study.sh`, not by the article experiments). All use the
-default algebraic-tiling config:
+**`<bench>.pesto.c`**: algebraic tiling only, the sources finetuned by the
+`polybench-pesto-atiling` experiment (also read by `vectorization_study.sh`).
+All use the default algebraic-tiling config:
 
 ```bash
 for b in datamining/correlation datamining/covariance \
@@ -83,7 +83,7 @@ for b in datamining/correlation datamining/covariance \
 done
 ```
 
-**`<bench>.hybrid.c`**: the sources finetuned by the `polybench-pesto`
+**`<bench>.hybrid.c`**: the sources finetuned by the `polybench-pesto-hybrid`
 experiment. Uses the default hybrid config (algebraic + rectangular tiling).
 
 ```bash
@@ -205,7 +205,7 @@ directory. Plot finetune logs with:
 
 ```bash
 D=results/article/<date>/polybench/xl
-python3 tools/gen_plot.py $D/polybench-pesto/*.log $D/polybench-pluto/*.log \
+python3 tools/gen_plot.py $D/polybench-pesto-hybrid/*.log $D/polybench-pluto/*.log \
     --pb-data polybench_data.json --pb-dataset EXTRALARGE -o plot.pdf
 ```
 

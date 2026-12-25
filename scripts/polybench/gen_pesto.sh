@@ -22,7 +22,7 @@
 #   gen() { scripts/polybench/gen_pesto.sh "$PB/$1" "$2" "$POLYBENCH_DIR/$3"; }
 #
 #   # Hybrid tiling: algebraic + rectangular (<bench>.hybrid.c, for the
-#   # polybench-pesto experiment)
+#   # polybench-pesto-hybrid experiment)
 #   for b in datamining/correlation datamining/covariance \
 #            linear-algebra/blas/{gemm,gemver,gesummv,syr2k,syrk,trmm} \
 #            linear-algebra/kernels/{2mm,3mm,atax,bicg,doitgen,mvt} \

@@ -33,7 +33,9 @@ gen() { scripts/polybench/gen_pesto.sh "$PB/$1" "$2" "$POLYBENCH_DIR/$3"; }
 
 ## Algebraic tiling (`<bench>.pesto.c`)
 
-Read by `vectorization_study.sh`, not by the article experiments.
+These are the sources finetuned by the `polybench-pesto-atiling` experiment
+([experiments/article.toml](../experiments/article.toml)). `vectorization_study.sh`
+also reads them.
 
 ```bash
 for b in datamining/correlation datamining/covariance \
@@ -48,7 +50,7 @@ done
 ## Hybrid tiling (`<bench>.hybrid.c`)
 
 Hybrid tiling combines algebraic and rectangular tiling. These are the sources
-finetuned by the `polybench-pesto` experiment
+finetuned by the `polybench-pesto-hybrid` experiment
 ([experiments/article.toml](../experiments/article.toml)).
 
 ```bash

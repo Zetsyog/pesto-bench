@@ -66,13 +66,15 @@ class RealConfigTest(unittest.TestCase):
         for r in runs:
             by_exp[r.experiment] = by_exp.get(r.experiment, 0) + 1
         exps = self.config["experiment"]
-        self.assertEqual(by_exp["polybench-pesto"], 2 * len(exps["polybench-pesto"]["benchmarks"]))
+        self.assertEqual(by_exp["polybench-pesto-hybrid"], 2 * len(exps["polybench-pesto-hybrid"]["benchmarks"]))
+        self.assertEqual(by_exp["polybench-pesto-atiling"],
+                         2 * len(exps["polybench-pesto-atiling"]["benchmarks"]))
         self.assertEqual(by_exp["polybench-pluto"], 2 * 3 * len(exps["polybench-pluto"]["benchmarks"]))
         self.assertEqual(by_exp["npdp-pluto"], 2 * 3 * 9)
         self.assertEqual(len(runs), sum(by_exp.values()))
 
     def test_polybench_pesto_command(self):
-        r = self.one(experiments=["polybench-pesto"], benches=["gemm"], sizes=["xl2"])
+        r = self.one(experiments=["polybench-pesto-hybrid"], benches=["gemm"], sizes=["xl2"])
         a = r.argv
         self.assertEqual(a[2:4], ["/pb/utilities/polybench.c", "/pb/linear-algebra/blas/gemm/gemm.hybrid.c"])
         self.assertEqual(option(a, "-I"), "/pb/utilities")
@@ -84,12 +86,24 @@ class RealConfigTest(unittest.TestCase):
         self.assertEqual(params(a), {"DIV0": "{64,96,128}", "DIV1": "[8,512,pow2]", "DIV2": "[2,512,pow2]"})
         self.assertNotIn("--pluto", a)
         self.assertNotIn("--force-omp-schedule", a)
-        self.assertTrue(r.json.as_posix().endswith("2026-01-01/polybench/xl2/polybench-pesto/gemm.json"))
+        self.assertTrue(r.json.as_posix().endswith("2026-01-01/polybench/xl2/polybench-pesto-hybrid/gemm.json"))
 
     def test_no_div2_for_2d_kernels(self):
-        r = self.one(experiments=["polybench-pesto"], benches=["atax"], sizes=["xl"])
+        r = self.one(experiments=["polybench-pesto-hybrid"], benches=["atax"], sizes=["xl"])
         self.assertNotIn("DIV2", params(r.argv))
         self.assertEqual(option(r.argv, "--timeout"), "10")
+
+    def test_polybench_pesto_atiling_command(self):
+        r = self.one(experiments=["polybench-pesto-atiling"], benches=["gemm"], sizes=["xl2"])
+        a = r.argv
+        self.assertEqual(a[3], "/pb/linear-algebra/blas/gemm/gemm.pesto.c")
+        self.assertEqual(option(a, "--timeout"), "10")
+        self.assertEqual(params(a), {"DIV0": "{64,96,128}", "DIV1": "[2,256,pow2]", "DIV2": "[2,256,pow2]"})
+        self.assertNotIn("--force-omp-schedule", a)
+        atax = self.one(experiments=["polybench-pesto-atiling"], benches=["atax"], sizes=["xl"])
+        self.assertNotIn("DIV2", params(atax.argv))
+        deriche = self.one(experiments=["polybench-pesto-atiling"], benches=["deriche"], sizes=["xl"])
+        self.assertNotIn("DIV2", params(deriche.argv))
 
     def test_npdp_pesto_command(self):
         r = self.one(experiments=["npdp-pesto"], benches=["mcm"], sizes=["xl"])
