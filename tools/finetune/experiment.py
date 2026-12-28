@@ -117,7 +117,10 @@ def trimmed_mean(scores: list[float], k: int) -> float:
 
 
 def sweep_timeout(
-    timeout: int, ratio: float, reference_wall: Optional[float]
+    timeout: int,
+    ratio: float,
+    reference_wall: Optional[float],
+    min_timeout: float = 0.0,
 ) -> tuple[Optional[float], bool]:
     """Timeout of the next sweep run, and whether hitting it means pruned.
 
@@ -125,12 +128,14 @@ def sweep_timeout(
     `reference_wall` the wall time of the --top-n-th best sweep run so far (None
     until --top-n runs have succeeded). A run slower than that one cannot enter
     the --top-n, so it is killed after `ratio` times its wall time, with ratio
-    >= 1 as a margin for the noise of a single run. --timeout stays a bound.
+    >= 1 as a margin for the noise of a single run. The noise of quick runs is not
+    proportional to their time, so no run is pruned before `min_timeout` seconds
+    (--sweep-timeout-min). --timeout stays a bound.
     """
     static = float(timeout) if timeout > 0 else None
     if ratio <= 0 or reference_wall is None:
         return static, False
-    dynamic = ratio * reference_wall
+    dynamic = max(ratio * reference_wall, min_timeout)
     if static is not None and static <= dynamic:
         return static, False
     return dynamic, True
@@ -298,9 +303,10 @@ class FTExperiment(DynamicSearchMixin):
             complete = True
             if options.sweep_timeout_ratio > 0:
                 logger.info(
-                    "%d sweep runs pruned (--sweep-timeout-ratio %g).",
+                    "%d sweep runs pruned (--sweep-timeout-ratio %g, --sweep-timeout-min %g).",
                     self.n_pruned,
                     options.sweep_timeout_ratio,
+                    options.sweep_timeout_min,
                 )
         finally:
             self._recording_sweep = False
@@ -326,6 +332,7 @@ class FTExperiment(DynamicSearchMixin):
                 options.timeout,
                 options.sweep_timeout_ratio,
                 walls[-1][1] if len(walls) == self.best_runs.max_size else None,
+                options.sweep_timeout_min,
             )
 
             ftrun = self._ftrun_from_options(options, param_instance_tuple)

@@ -39,6 +39,7 @@ MERGE_KEYS = {"params", "maxcut_params"}
 REPLACE_KEYS = {
     "timeout",
     "sweep_timeout_ratio",
+    "sweep_timeout_min",
     "sweep_order",
     "source",
     "schedules",
@@ -405,6 +406,7 @@ def _runs_of(  # pylint: disable=too-many-arguments,too-many-positional-argument
         for key, option in (
             ("timeout", "--timeout"),
             ("sweep_timeout_ratio", "--sweep-timeout-ratio"),
+            ("sweep_timeout_min", "--sweep-timeout-min"),
             ("sweep_order", "--sweep-order"),
             ("perf_nrun", "--perf-nrun"),
             ("perf_nmedianrun", "--perf-nmedianrun"),

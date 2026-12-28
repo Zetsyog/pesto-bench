@@ -180,6 +180,7 @@ These keys can appear in any settings table. Lowest to highest priority:
 | `params` | merged by name; `""` removes a parameter | `--param NAME EXPR` |
 | `timeout`, `perf_nrun`, `perf_nmedianrun` | replaced | `--timeout`, `--perf-nrun`, `--perf-nmedianrun` |
 | `sweep_timeout_ratio`, `sweep_order` | replaced | `--sweep-timeout-ratio`, `--sweep-order` (the defaults set 1.5 and `shuffle`; `0` / `"product"` turns them off) |
+| `sweep_timeout_min` | replaced | `--sweep-timeout-min` (the defaults set 1 s; `0` removes the minimum) |
 | `source` | replaced | the source file name |
 | `env` | replaced | `--env` (relative to the repository root) |
 | `schedules` | replaced | the OpenMP schedules (`--force-omp-schedule`); default: the suite's `pluto_schedules` for Pluto, none for Pesto |

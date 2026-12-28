@@ -3,6 +3,7 @@
 import sys
 import argparse
 import logging
+import math
 import shutil
 import subprocess
 
@@ -58,6 +59,8 @@ class FTOptions:
         # 0: off. Else a sweep run is killed after this ratio times the wall
         # time of the --top-n-th best sweep run (see experiment.py).
         self.sweep_timeout_ratio: float = 0.0
+        # seconds before which --sweep-timeout-ratio never kills a run
+        self.sweep_timeout_min: float = 1.0
         self.sweep_order: str = "product"
         self.work_dir: Optional[Path] = None
         self.perf_nrun: int = 5
@@ -335,6 +338,15 @@ class FTOptions:
             "the wall time of the --top-n-th best one and log it as 'Pruned': it "
             "could not have been kept. --timeout stays an upper bound. "
             "0 means off (default); otherwise K must be at least 1.",
+        )
+        parser.add_argument(
+            "--sweep-timeout-min",
+            default=1.0,
+            type=float,
+            metavar="SECONDS",
+            dest="sweep_timeout_min",
+            help="--sweep-timeout-ratio never kills a run before this wall time: a "
+            "ratio is not meaningful for quick runs. Default: 1; 0 means no minimum.",
         )
         parser.add_argument(
             "--sweep-order",
@@ -635,6 +647,10 @@ class FTOptions:
         if self.sweep_timeout_ratio != 0 and not self.sweep_timeout_ratio >= 1:
             logger.error("--sweep-timeout-ratio must be 0 (off) or at least 1.")
             sys.exit(1)
+        self.sweep_timeout_min = ns.sweep_timeout_min
+        if not (self.sweep_timeout_min >= 0 and math.isfinite(self.sweep_timeout_min)):
+            logger.error("--sweep-timeout-min must be a non-negative number.")
+            sys.exit(1)
         self.sweep_order = ns.sweep_order
 
         self.save_best = ns.save_best
@@ -814,6 +830,7 @@ class FTOptions:
         logger.log(level, "\tTimeout: %d", self.timeout)
         logger.log(level, "\tDump timeout: %d", self.dump_timeout)
         logger.log(level, "\tSweep timeout ratio: %g", self.sweep_timeout_ratio)
+        logger.log(level, "\tSweep timeout min: %g", self.sweep_timeout_min)
         logger.log(level, "\tSweep order: %s", self.sweep_order)
         logger.log(level, "\tWork dir: %s", self.work_dir)
         logger.log(

@@ -1,4 +1,4 @@
-"""--sweep-timeout-ratio and --sweep-order: timeout rule, order, sweep with fake runs."""
+"""--sweep-timeout-ratio, --sweep-timeout-min and --sweep-order: timeout rule, order, sweep with fake runs."""
 
 import unittest
 
@@ -27,6 +27,13 @@ class SweepTimeoutTest(unittest.TestCase):
 
     def test_static_timeout_is_a_bound(self):
         self.assertEqual(sweep_timeout(2, 1.5, 2.0), (2.0, False))
+
+    def test_minimum(self):
+        self.assertEqual(sweep_timeout(0, 1.5, 0.05, 0.5), (0.5, True))
+        self.assertEqual(sweep_timeout(0, 1.5, 2.0, 0.5), (3.0, True))
+        self.assertEqual(sweep_timeout(1, 1.5, 0.05, 5), (1.0, False))
+        self.assertEqual(sweep_timeout(0, 1.5, None, 0.5), (None, False))
+        self.assertEqual(sweep_timeout(10, 0, 0.05, 0.5), (10.0, False))
 
 
 def configs(*values):
@@ -94,9 +101,10 @@ class SweepPruningTest(unittest.TestCase):
     # kernel times 1, 2, 10, 2.5, 1.2, 3 s (wall times twice that)
     ORDER = (10, 20, 100, 25, 12, 30)
 
-    def sweep(self, timeout=0, ratio=1.5, top_n=2):
+    def sweep(self, timeout=0, ratio=1.5, top_n=2, minimum=1.0):
         options = FTOptions()
         options.timeout, options.sweep_timeout_ratio = timeout, ratio
+        options.sweep_timeout_min = minimum
         exp = FakeExperiment(top_n)
         exp._sweep(options, iter(configs(*[(v,) for v in self.ORDER])), False)  # pylint: disable=protected-access
         return exp
@@ -126,6 +134,12 @@ class SweepPruningTest(unittest.TestCase):
         self.assertEqual(exp.timeouts, [None] * 6)
         self.assertEqual(exp.n_pruned, 0)
 
+    def test_quick_runs_not_pruned(self):
+        exp = self.sweep(minimum=7)  # only the 10 s run (wall 20) is slower
+        self.assertEqual(exp.timeouts, [None, None, 7, 7, 7, 7])
+        self.assertEqual(self.errors(exp), [None, None, PRUNED_ERROR, None, None, None])
+        self.assertEqual(exp.n_pruned, 1)
+
     def test_static_timeout_hit_first_is_a_timeout(self):
         exp = self.sweep(timeout=5)
         self.assertEqual(exp.timeouts[:3], [5.0, 5.0, 5.0])
@@ -140,6 +154,7 @@ class RunnerTest(unittest.TestCase):
         config = run_mod.load_config(run_mod.DEFAULT_CONFIG)
         r = expand(config, experiments=["polybench-pluto"], benches=["heat-3d"], sizes=["xl"])[0]
         self.assertEqual(option(r.argv, "--sweep-timeout-ratio"), "1.5")
+        self.assertEqual(option(r.argv, "--sweep-timeout-min"), "1.0")
         self.assertEqual(option(r.argv, "--sweep-order"), "shuffle")
 
 

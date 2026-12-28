@@ -190,6 +190,11 @@ limit tightens as faster runs are found.
 
 - It doesn't change which configurations are kept, apart from the noise of a single
   run, which `K` covers: `K` must be at least 1; 1.5 is a safe value.
+- No run is killed before `--sweep-timeout-min` seconds of wall time (default 1):
+  the noise of a quick run is large compared to its time, so a ratio is not
+  meaningful. A benchmark whose configurations all take less than that is swept in
+  full; on a quick benchmark, a much slower configuration is still killed at that
+  minimum. `0` removes the minimum.
 - It uses the wall time, not the kernel time: the run also includes startup and
   initialization, which can be long (e.g. the arrays of heat-3d).
 - `--timeout` still applies: the limit is the smaller of the two, and a run killed by
@@ -522,6 +527,7 @@ python3 tools/finetune "$U/polybench.c" "$G/gemm.pesto.c" -I "$U" \
 | `--timeout S` | 0 (none) | timeout of each timed run, in seconds |
 | `--dump-timeout S` | 0 (none) | timeout of each dump run of the correctness check |
 | `--sweep-timeout-ratio K` | 0 (off) | kill a sweep run after `K` × the wall time of the `--top-n`-th best (`K` ≥ 1); see [Pruning slow sweep runs](#pruning-slow-sweep-runs) |
+| `--sweep-timeout-min S` | 1 | `--sweep-timeout-ratio` never kills a run before `S` seconds of wall time (0: no minimum) |
 | `--sweep-order O` | `product` | `product`: Cartesian product order; `shuffle`: middle configuration first, then a fixed random order |
 
 ### Correctness check
