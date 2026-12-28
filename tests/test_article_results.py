@@ -373,14 +373,24 @@ class ResultsTest(unittest.TestCase):  # pylint: disable=too-many-public-methods
         self.assertEqual(speed_static[0], 2.0)
         self.assertEqual(speed_static[1], 'of:=IF(AND(ISNUMBER([.C3]);ISNUMBER([.I3]);[.I3]<>0);[.C3]/[.I3];"")')
         self.assertEqual(speed_guided[0], 4.0)
-        # lu: pluto all timed out -> the timeout as time, noted; pesto without result
+        # lu: pluto all timed out -> the timeout as text, noted; pesto without result
         self.assertEqual(lu[0][0], "pb")
-        self.assertEqual(lu[2][0], 10.0)
+        self.assertEqual(lu[2][0], ">10 s")
         self.assertIn("all timed out", lu[2][2])
         self.assertEqual(lu[6][0], "")
         self.assertEqual(lu[6][2].splitlines()[0], "no correct result")
         self.assertEqual(lu[8][0], "")  # no best pesto, no speedup
         self.assertEqual(lu[9][0], "")
+
+    def test_ods_timeout_gives_no_speedup(self):
+        self.write("2026-01-01", "pb-pluto", "gemm", schedule="static", timeouts=4, timeout=10)
+        self.write("2026-01-01", "pb-pesto", "gemm", time=2.0)
+        self.write("2026-01-01", "pb-pluto", "lu", schedule="static", time=2.0)
+        self.write("2026-01-01", "pb-pesto", "lu", timeouts=4, timeout=7)
+        _, _, gemm, lu = self.ods()["pb xl"]
+        # category, bench, pluto (time, size), pesto (time, size), best pesto, speedup
+        self.assertEqual([gemm[i][0] for i in (2, 4, 6, 7)], [">10 s", 2.0, 2.0, ""])
+        self.assertEqual([lu[i][0] for i in (2, 4, 6, 7)], [2.0, ">7 s", "", ""])
 
     def test_ods_speedup_style(self):
         self.write("2026-01-01", "pb-pesto", "gemm", time=1.0)

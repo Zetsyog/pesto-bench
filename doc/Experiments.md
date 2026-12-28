@@ -94,7 +94,8 @@ scripts/article/results.py --format ods -o results/article/data_article.generate
 Best Tile Size (parameters joined by `,`) per experiment and Pluto schedule, then `Best pesto`
 and the speedup over each Pluto schedule, as formulas. Speedups show two decimals and are
 conditionally formatted: green above 1, red below 1. A run where every configuration timed
-out gets its timeout as time; markers, stddev, date and failure reasons are cell comments.
+out shows its timeout as text (`>10 s`), without speedup; the timeout applies to the whole
+program, initialization included, not only to the kernel. Markers, stddev, date and failure reasons are cell comments.
 With `--view long` (or `--pick all`) it writes a single `runs` sheet instead. It never writes
 a file named `data_article.ods` and does not overwrite an existing file without `--force`.
 

@@ -557,7 +557,8 @@ def _float(value: Any) -> Optional[float]:
 
 
 def ods_time_cells(e: Optional[Entry], noise: float) -> list:
-    """Time and Best Tile Size cells of one run."""
+    """Time and Best Tile Size cells of one run. A run that only timed out shows its timeout
+    as text (">10 s"): the formulas skip it, so it gives no best time and no speedup."""
     if e is None:
         return [ods.Cell(), ods.Cell()]
     notes = [LEGEND[m] for m in flags_of(e, noise)]
@@ -569,8 +570,8 @@ def ods_time_cells(e: Optional[Entry], noise: float) -> list:
         return [ods.Cell(r.time, note="\n".join(notes)), ods.Cell(tile_size(r.params))]
     r = e.latest
     notes.insert(0, r.label)
-    timeout = _float(r.timeout) if r.status == "all-timeout" else None
-    return [ods.Cell(timeout, note="\n".join(notes)), ods.Cell()]
+    timed_out = r.status == "all-timeout" and r.timeout
+    return [ods.Cell(f">{r.timeout} s" if timed_out else None, note="\n".join(notes)), ods.Cell()]
 
 
 def ods_sheets(entries: list[Entry], config: dict, order: Order, noise: float) -> list:
