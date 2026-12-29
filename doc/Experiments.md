@@ -135,7 +135,8 @@ not quite comparable.
 
 `scripts/article/plots.py` draws the figures of the article (vector PDF, sized for a
 two-column page) into `export/article/`, each with a `.csv` of the plotted values. Run it
-again after syncing new results. It needs matplotlib, which the dev shell provides.
+again after syncing new results. Each figure is written for every size together
+(`time-npdp.pdf`) and for each size (`time-npdp-l.pdf`, `time-npdp-xl.pdf`). It needs matplotlib, which the dev shell provides.
 
 ```bash
 scripts/article/plots.py all                              # everything
@@ -156,7 +157,8 @@ scripts/article/plots.py tuning-curve --pluto-min-tile 8 -o export/min-tile-8
 "Pesto" is `polybench-pesto-hybrid` or `polybench-pesto-tpz`, whichever has the benchmark,
 and `npdp-pesto` (`PESTO_EXPERIMENTS` in the script); the ablations (`-atiling`,
 `-last-dim-rect`) are left out. Only date directories from
-2026-12-14 on are read (`--since`). `-s -b -z --schedule` filter as above; `balance` and
+2026-12-14 on are read (`--since`), or from a later date for the runs of `RUN_SINCE` in the
+script (`trisolv` xl2). `-s -b -z --schedule` filter as above; `balance` and
 `tuning-heatmap` compare with Pluto `static` unless `--schedule` is given.
 
 To know when reading or captioning them:
@@ -164,6 +166,9 @@ To know when reading or captioning them:
 - A version without a value has a marker instead of a bar: timeout, no correct result, or
   not measured (no run, or load balance still to do). In `speedup`, Pluto's markers are at
   the top and Pesto's at the bottom.
+- A square marks a code that Pluto did not parallelize (`mcc`), as found by `loadbalance.py`.
+  Its time and speedup are drawn, but it is left out of the geometric means and of
+  `tuning-curve`.
 - Geometric means only cover the benchmarks where both have a time; stderr lists the others.
 - In `balance`, a black tick gives the balance over every core when Pesto runs on fewer
   threads, and `*` marks runs with regions that are not counted. Stderr lists what was not

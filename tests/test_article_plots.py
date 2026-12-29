@@ -7,6 +7,7 @@ import json
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 from pathlib import Path
 
@@ -82,7 +83,7 @@ class PlotsTest(unittest.TestCase):
 
     def panel(self, *argv):
         """The xl panel."""
-        args = plots.parse_args(["time", "-z", "xl", *argv])
+        args = plots.parse_args(["time", "-z", "xl", "--loadbalance-dir", str(self.dir / "lb"), *argv])
         (panel,) = plots.load_panels(self.config, args)
         return panel
 
@@ -121,6 +122,45 @@ class PlotsTest(unittest.TestCase):
         self.write("pb-pesto-tpz", "heat")
         self.write("pb-pluto", "heat", 1.0, schedule="static")
         self.assertEqual(plots.speedups(self.panel(), "static"), {})
+
+    def test_code_without_a_parallel_loop(self):
+        self.write("pb-pesto-hybrid", "gemm", 1.0)
+        self.write("pb-pluto", "gemm", 9.0, schedule="static")
+        path = self.dir / "lb" / "2026-12-28" / "pb" / "xl" / "pb-pluto" / "gemm_static" / "summary.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({
+            "entry": {"suite": "pb", "size": "xl", "experiment": "pb-pluto", "bench": "gemm",
+                      "schedule": "static", "params": {"T": 8}},
+            "variants": {"volume": {"error": "StepAwkLoadBalance: " + plots.NO_PARALLEL_LOOP}},
+        }))
+        p = self.panel()
+        self.assertTrue(p.cells["gemm", "static"].sequential)
+        self.assertFalse(p.cells["gemm", "pesto"].sequential)
+        self.assertEqual(plots.speedups(p, "static"), {"gemm": 9.0})  # still drawn
+        self.assertEqual(plots.balances(p, ["static"], [], self.config)["gemm", "static"].status,
+                         plots.SEQUENTIAL)
+        self.assertEqual(plots.load_sweeps(p, ["pesto", "static"], 0), {})
+
+    def test_message_of_the_instrumentation(self):
+        """The text that marks a code as not parallelized is the one of tools/loadbalance."""
+        source = (ROOT / "tools" / "loadbalance" / "instrument.py").read_text(encoding="utf-8")
+        self.assertIn(plots.NO_PARALLEL_LOOP, source)
+
+    def test_run_since(self):
+        self.write("pb-pesto-hybrid", "gemm", 1.0, date="2026-12-20")
+        self.write("pb-pesto-hybrid", "gemm", 2.0, date="2026-12-28")
+        self.assertEqual(self.panel().cells["gemm", "pesto"].time, 1.0)
+        with unittest.mock.patch.dict(
+                plots.RUN_SINCE, {("pb", "xl", "pb-pesto-hybrid", "gemm"): "2026-12-28"}):
+            self.assertEqual(self.panel().cells["gemm", "pesto"].time, 2.0)
+
+    def test_one_file_per_size_and_one_for_all(self):
+        fig = plots.Figures.__new__(plots.Figures)  # no matplotlib
+        a, b = (plots.Panel("pb", z, [], [], {}) for z in ("xl", "xl2"))
+        fig.panels = [a, b]
+        self.assertEqual(fig.files(), [("pb", "pb", [a, b]), ("pb-xl", "pb", [a]), ("pb-xl2", "pb", [b])])
+        fig.panels = [a]
+        self.assertEqual(fig.files(), [("pb-xl", "pb", [a])])
 
     def test_geomean(self):
         self.assertAlmostEqual(plots.geomean([4.0, 0.25]), 1.0)

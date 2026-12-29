@@ -13,6 +13,7 @@ marker that says why. See doc/Experiments.md, section "Figures".
 
 import argparse
 import csv
+import functools
 import importlib.util
 import json
 import math
@@ -33,12 +34,19 @@ res = lb.results  # scripts/article/results.py
 article = res.article  # scripts/article/run.py
 
 SINCE = "2026-12-14"  # older runs used older Pesto sources
+# Runs whose older results are not comparable: (suite, size, experiment, bench) -> since
+RUN_SINCE = {
+    # faster on 2026-12-15, but with older sources, and the balance is that of 2026-12-28
+    ("polybench", "xl2", "polybench-pesto-tpz", "trisolv"): "2026-12-28",
+}
 DEFAULT_OUT = article.ROOT / "export" / "article"
 PESTO = "pesto"
 # Experiments drawn as "Pesto". The others (atiling, last-dim-rect...) are ablations: left out
 PESTO_EXPERIMENTS = ("-pesto", "-pesto-hybrid", "-pesto-tpz")
 
 OK, TIMEOUT, FAILED, MISSING = "ok", "timeout", "no correct result", "not measured"
+SEQUENTIAL = "not parallelized"  # correct, but the tool found no parallel loop
+NO_PARALLEL_LOOP = "no '#pragma omp parallel for' region found"  # tools/loadbalance
 
 FULL_WIDTH, COLUMN_WIDTH = 7.0, 3.33  # inches, two-column LaTeX
 NEAR_BEST = 10  # tuning-bars: % above the best time
@@ -50,7 +58,8 @@ COLORS = {PESTO: "#2450b5", "static": "#e0662a", "dynamic": "#1fae8c", "guided":
 OTHER_COLOR = "#8a8a8a"
 INK, MUTED, GRID = "#191919", "#666666", "#dddddd"
 SUITE_NAMES = {"polybench": "PolyBench", "npdp": "NPDP"}
-MARKERS = {TIMEOUT: "^", FAILED: "x", MISSING: "o"}
+MARKERS = {TIMEOUT: "^", FAILED: "x", MISSING: "o", SEQUENTIAL: "s"}
+HOLLOW = (MISSING, SEQUENTIAL)
 
 
 # ---------------------------------------------------------------- data
@@ -66,6 +75,7 @@ class Cell:
     params: dict[str, int] = field(default_factory=dict)
     path: Optional[Path] = None
     timeout: Optional[float] = None
+    sequential: bool = False  # not parallelized: left out of the averages
 
 
 @dataclass
@@ -95,6 +105,21 @@ def cell_of(entry: Any) -> Cell:
     return Cell(status, path=entry.latest.path, timeout=entry.latest.timeout)
 
 
+def sequential_runs(summaries: list[dict]) -> set[tuple]:
+    """(suite, size, bench, schedule) of the Pluto codes without a parallel loop."""
+    return {
+        (e["suite"], e["size"], e["bench"], e["schedule"])
+        for s in summaries for e in [s["entry"]]
+        if e["schedule"] and any(
+            NO_PARALLEL_LOOP in (v.get("error") or "") for v in (s.get("variants") or {}).values())
+    }
+
+
+def recent_enough(r: Any) -> bool:
+    """False for the results that RUN_SINCE rules out."""
+    return r.date >= RUN_SINCE.get((r.suite, r.size, r.experiment, r.bench), "")
+
+
 def load_panels(config: dict, args: argparse.Namespace) -> list[Panel]:
     """One panel per suite and size, in config order."""
     root = args.results_dir or article.ROOT / config.get("defaults", {}).get(
@@ -107,7 +132,8 @@ def load_panels(config: dict, args: argparse.Namespace) -> list[Panel]:
     experiments = config.get("experiment", {})
     found: dict[tuple, Cell] = {}
     entries = res.build_entries(
-        [r for r in res.scan(root, config) if res.selected(r, ns)], "best", False
+        [r for r in res.scan(root, config) if res.selected(r, ns) and recent_enough(r)],
+        "best", False
     )
     for e in entries:
         suite, size, experiment, bench, schedule = e.key
@@ -123,6 +149,9 @@ def load_panels(config: dict, args: argparse.Namespace) -> list[Panel]:
         old = found.get(key)
         if old is None or (cell.time or math.inf) < (old.time or math.inf):
             found[key] = cell
+    for key in sequential_runs(lb.scan_summaries(args.loadbalance_dir, [])):
+        if key in found:
+            found[key].sequential = found[key].status == OK
 
     order = res.Order(config)
     wanted = {b.rstrip("/").split("/")[-1] for b in args.bench}
@@ -198,6 +227,9 @@ def balances(panel: Panel, versions: list[str], summaries: list[dict], config: d
             if cell.status != OK:
                 out[b, v] = Balance(cell.status)  # no best configuration to evaluate
                 continue
+            if cell.sequential:
+                out[b, v] = Balance(SEQUENTIAL)
+                continue
             if s is None:
                 out[b, v] = Balance()
                 continue
@@ -229,24 +261,29 @@ class Sweep:
         return 100 * sum(t is not None and t <= limit for _, t in self.points) / len(self.points)
 
 
+@functools.lru_cache(maxsize=None)
+def read_sweep(path: Path) -> list[dict]:
+    """The sweep of a result file."""
+    return json.loads(path.read_text(encoding="utf-8")).get("sweep") or []
+
+
 def load_sweep(cell: Cell, min_tile: int = 0) -> Optional[Sweep]:
     """Sweep of the result shown, without the tiles smaller than min_tile."""
     if cell.status != OK or cell.path is None:
         return None
-    data = json.loads(cell.path.read_text(encoding="utf-8"))
     points = [
         (p["params"], p.get("time") if p.get("error") is None else None)
-        for p in data.get("sweep") or []
+        for p in read_sweep(cell.path)
         if all(v >= min_tile for v in p["params"].values())
     ]
     return Sweep(points) if any(t is not None for _, t in points) else None
 
 
 def load_sweeps(panel: Panel, versions: list[str], pluto_min_tile: int) -> dict[str, dict[str, Sweep]]:
-    """bench -> version -> sweep, for the benchmarks where every version has one."""
+    """bench -> version -> sweep, for the benchmarks where every version has a parallel one."""
     out = {}
     for b in panel.benches:
-        if any(panel.cells[b, v].status != OK for v in versions):
+        if any(panel.cells[b, v].status != OK or panel.cells[b, v].sequential for v in versions):
             continue
         sweeps = {v: load_sweep(panel.cells[b, v], 0 if v == PESTO else pluto_min_tile)
                   for v in versions}
@@ -260,6 +297,7 @@ def load_sweeps(panel: Panel, versions: list[str], pluto_min_tile: int) -> dict[
     return out
 
 
+@functools.lru_cache(maxsize=None)  # several figures have the same remarks
 def warn(text: str) -> None:
     """A remark on the data, on stderr."""
     print(f"note: {text}", file=sys.stderr)
@@ -297,6 +335,15 @@ class Figures:
         out: dict[str, list[Panel]] = {}
         for p in self.panels:
             out.setdefault(p.suite, []).append(p)
+        return out
+
+    def files(self) -> list[tuple[str, str, list[Panel]]]:
+        """(end of the file name, suite, panels): every size together, then one file per size."""
+        out = []
+        for suite, panels in self.suites().items():
+            if len(panels) > 1:
+                out.append((suite, suite, panels))
+            out += [(f"{suite}-{p.size}", suite, [p]) for p in panels]
         return out
 
     def versions(self, panel: Panel) -> list[str]:
@@ -348,7 +395,13 @@ class Figures:
         """Why there is no bar, at the height y (fraction of the axes)."""
         color = COLORS.get(version, OTHER_COLOR)
         ax.plot([x], [y], MARKERS[status], transform=ax.get_xaxis_transform(), ms=2.6, color=color,
-                mfc="none" if status == MISSING else color, mew=0.7, clip_on=False, zorder=4)
+                mfc="none" if status in HOLLOW else color, mew=0.7, clip_on=False, zorder=4)
+
+    @staticmethod
+    def above(ax: Any, x: float, y: float, version: str) -> None:
+        """Marker over the bar of a code that is not parallelized."""
+        ax.plot([x], [y], MARKERS[SEQUENTIAL], ms=2.6, color=COLORS.get(version, OTHER_COLOR),
+                mfc="none", mew=0.7, zorder=4)
 
     def legend(self, fig: Any, versions: list[str], statuses: Iterable[str],
                extra: Iterable[tuple[Any, str]] = (), bars: str = "") -> None:
@@ -364,7 +417,7 @@ class Figures:
         used = set(statuses)
         handles += [
             Line2D([], [], ls="", marker=m, ms=3.5, color=MUTED, mew=0.8,
-                   mfc="none" if s == MISSING else MUTED, label=s)
+                   mfc="none" if s in HOLLOW else MUTED, label=s)
             for s, m in MARKERS.items() if s in used
         ]
         for handle, text in extra:
@@ -383,7 +436,7 @@ class Figures:
         # pylint: disable=import-outside-toplevel
         from matplotlib.lines import Line2D
 
-        for suite, panels in self.suites().items():
+        for name, suite, panels in self.files():
             versions = self.versions(panels[0])
             fig, axes = self.subplots(len(panels), 0.75 + 1.55 * len(panels))
             offsets, width = self.offsets(len(versions))
@@ -397,12 +450,15 @@ class Figures:
                     for v, dx in zip(versions, offsets):
                         c = p.cells[b, v]
                         rows.append([suite, p.size, b, v, c.status, c.time, c.stddev_pct,
-                                     res.tile_size(c.params)])
+                                     res.tile_size(c.params), int(c.sequential)])
                         if c.status != OK:
                             statuses.append(c.status)
                             self.marker(ax, i + dx, c.status, v)
                             continue
                         ax.bar(i + dx, c.time, width * 0.88, color=COLORS.get(v, OTHER_COLOR))
+                        if c.sequential:
+                            statuses.append(SEQUENTIAL)
+                            self.above(ax, i + dx, c.time * 1.35, v)
                         if (c.stddev_pct or 0) > self.args.noise:
                             noisy = True
                             ax.plot([i + dx], [c.time * 1.18], "d", ms=1.5, color=INK, mew=0)
@@ -412,20 +468,26 @@ class Figures:
             extra = [(Line2D([], [], ls="", marker="d", ms=3, color=INK, mew=0),
                       f"std. dev. > {self.args.noise:g}%")] if noisy else []
             self.legend(fig, versions, statuses, extra)
-            self.save(fig, f"time-{suite}",
-                      ["suite", "size", "bench", "version", "status", "time_s", "stddev_pct", "params"],
+            self.save(fig, f"time-{name}",
+                      ["suite", "size", "bench", "version", "status", "time_s", "stddev_pct", "params",
+                       "not_parallelized"],
                       rows)
 
     def speedup(self) -> None:
         """Speedup of Pesto over each Pluto schedule."""
-        for suite, panels in self.suites().items():
+        # pylint: disable=import-outside-toplevel
+        from matplotlib.ticker import LogLocator
+
+        for name, suite, panels in self.files():
             schedules = [v for v in self.versions(panels[0]) if v != PESTO]
             fig, axes = self.subplots(len(panels), 0.75 + 1.55 * len(panels))
             offsets, width = self.offsets(len(schedules))
             rows, pluto_status, pesto_status = [], [], []
             for ax, p in zip(axes[:, 0], panels):
                 values = {s: speedups(p, s) for s in schedules}
-                means = {s: geomean(values[s].values()) for s in schedules}
+                parallel = {s: {b: x for b, x in values[s].items() if not p.cells[b, s].sequential}
+                            for s in schedules}
+                means = {s: geomean(parallel[s].values()) for s in schedules}
                 every = [x for d in values.values() for x in d.values()] + [1.0]
                 ax.set_yscale("log", base=2)
                 ax.set_ylim(min(every) / 1.9, max(every) * 1.9)
@@ -436,35 +498,41 @@ class Figures:
                         self.marker(ax, i, pesto.status, PESTO)
                     for s, dx in zip(schedules, offsets):
                         x, status = values[s].get(b), p.cells[b, s].status
-                        rows.append([suite, p.size, b, s, x, pesto.status, status])
+                        sequential = p.cells[b, s].sequential
+                        rows.append([suite, p.size, b, s, x, pesto.status, status, int(sequential)])
                         if status != OK:
                             pluto_status.append(status)
                             self.marker(ax, i + dx, status, s, y=0.955)
                         if x is not None:
                             ax.bar(i + dx, x - 1, width * 0.88, bottom=1, color=COLORS.get(s, OTHER_COLOR))
+                            if sequential:
+                                pluto_status.append(SEQUENTIAL)
+                                self.above(ax, i + dx, max(x, 1) * 1.2, s)
                 last = len(p.benches)
                 for s, dx in zip(schedules, offsets):
                     if means[s] is None:
                         continue
                     ax.bar(last + dx, means[s] - 1, width * 0.88, bottom=1, color=COLORS.get(s, OTHER_COLOR))
-                    rows.append([suite, p.size, f"geomean (n={len(values[s])})", s, means[s], "", ""])
-                    left_out = [b for b in p.benches if b not in values[s]]
+                    rows.append([suite, p.size, f"geomean (n={len(parallel[s])})", s, means[s], "", "", ""])
+                    left_out = [b for b in p.benches if b not in parallel[s]]
                     if left_out:
                         warn(f"speedup {suite} {p.size} {s}: not in the geometric mean: " + ", ".join(left_out))
                 self.bench_axis(ax, p.benches + ["geomean"], ax is axes[-1, 0])
                 ax.axvline(last - 0.5, color=MUTED, lw=0.6)
                 ax.axhline(1, color=INK, lw=0.6)
+                ax.yaxis.set_major_locator(LogLocator(base=2, numticks=20))  # every power of 2
                 ax.yaxis.set_major_formatter(lambda y, _: f"{y:g}")
                 ax.yaxis.set_minor_locator(self.plt.NullLocator())
                 ax.set_title(p.size, loc="left", fontweight="bold")
                 ax.set_title("geomean: " + ", ".join(
-                    f"{s} {m:.2f} (n={len(values[s])})" for s, m in means.items() if m is not None
+                    f"{s} {m:.2f} (n={len(parallel[s])})" for s, m in means.items() if m is not None
                 ), loc="right", x=0.995, color=MUTED, fontsize=7)
                 ax.set_ylabel("Speedup of Pesto")
             self.legend(fig, schedules, [], bars="vs Pluto {}", extra=self.failure_handles(
                 pluto_status, pesto_status))
-            self.save(fig, f"speedup-{suite}",
-                      ["suite", "size", "bench", "pluto_schedule", "speedup", "pesto_status", "pluto_status"],
+            self.save(fig, f"speedup-{name}",
+                      ["suite", "size", "bench", "pluto_schedule", "speedup", "pesto_status", "pluto_status",
+                       "pluto_not_parallelized"],
                       rows)
 
     @staticmethod
@@ -475,7 +543,7 @@ class Figures:
 
         return [
             (Line2D([], [], ls="", marker=MARKERS[s], ms=3.5, color=color, mew=0.8,
-                    mfc="none" if s == MISSING else color), f"{who} {s}")
+                    mfc="none" if s in HOLLOW else color), f"{who} {s}" + (" (not in geomean)" if s == SEQUENTIAL else ""))
             for who, color, used in (("Pluto", MUTED, set(pluto)), ("Pesto", COLORS[PESTO], set(pesto)))
             for s in MARKERS if s in used
         ]
@@ -486,7 +554,7 @@ class Figures:
         from matplotlib.lines import Line2D
 
         summaries = lb.scan_summaries(self.args.loadbalance_dir, [])
-        for suite, panels in self.suites().items():
+        for name, suite, panels in self.files():
             chosen = self.args.schedule or ["static"]
             versions = [v for v in panels[0].versions if v == PESTO or v in chosen]
             fig, axes = self.subplots(2 * len(panels), 0.75 + 2.1 * len(panels))
@@ -504,7 +572,7 @@ class Figures:
                 for (b, v), x in data.items():
                     rows.append([suite, p.size, b, v, x.status, x.volume, x.time, x.util_volume,
                                  x.util_time, int(x.uncounted), int(x.stale)])
-                for j, (kind, name) in enumerate((("volume", "Volume"), ("time", "Time"))):
+                for j, (kind, title) in enumerate((("volume", "Volume"), ("time", "Time"))):
                     ax = axes[2 * k + j, 0]
                     for i, b in enumerate(p.benches):
                         for v, dx in zip(versions, offsets):
@@ -529,7 +597,7 @@ class Figures:
                     ax.set_ylim(0, 1.08)
                     ax.set_yticks([0, 0.5, 1])
                     ax.set_ylabel("avg / max")
-                    ax.set_title(f"{p.size}, {name.lower()} balance", loc="left", fontweight="bold")
+                    ax.set_title(f"{p.size}, {title.lower()} balance", loc="left", fontweight="bold")
             extra = []
             if ticks:
                 extra.append((Line2D([], [], color=INK, lw=1), "over all cores, idle ones included"))
@@ -537,13 +605,20 @@ class Figures:
                 extra.append((Line2D([], [], ls="", marker="$*$", ms=3.5, color=INK, mew=0),
                               "some regions not counted"))
             self.legend(fig, versions, statuses, extra)
-            self.save(fig, f"balance-{suite}",
+            self.save(fig, f"balance-{name}",
                       ["suite", "size", "bench", "version", "status", "balance_volume", "balance_time",
                        "util_volume", "util_time", "uncounted_regions", "other_configuration"], rows)
 
     def tuning_curve(self) -> None:
         """Share of the configurations close to the best one, median over the benchmarks."""
         suites = self.suites()
+        self.curves("tuning-curve", suites)
+        for suite, panels in suites.items():
+            for p in panels if len(panels) > 1 else []:
+                self.curves(f"tuning-curve-{suite}-{p.size}", {suite: [p]}, f", {p.size}")
+
+    def curves(self, name: str, suites: dict[str, list[Panel]], size: str = "") -> None:
+        """One tuning-curve file: a column per suite."""
         fig, axes = self.subplots(1, 1.95, cols=len(suites), width=COLUMN_WIDTH, sharey=True)
         above = list(range(0, MAX_ABOVE + 1))
         rows = []
@@ -561,11 +636,11 @@ class Figures:
             ax.set_xlim(0, MAX_ABOVE)
             ax.set_ylim(bottom=0)
             ax.grid()
-            ax.set_title(f"{SUITE_NAMES.get(suite, suite)} (n={len(cases)})", loc="left", fontweight="bold")
+            ax.set_title(f"{SUITE_NAMES.get(suite, suite)}{size} (n={len(cases)})", loc="left", fontweight="bold")
             ax.set_xlabel("Slowdown vs best (%)")
         axes[0, 0].set_ylabel("Configurations (%)")
         self.curve_legend(fig, self.versions(self.panels[0]))
-        self.save(fig, "tuning-curve", ["suite", "version", "n_cases", "within_pct", "median_share_pct"], rows)
+        self.save(fig, name, ["suite", "version", "n_cases", "within_pct", "median_share_pct"], rows)
 
     @staticmethod
     def curve_legend(fig: Any, versions: list[str]) -> None:
@@ -582,7 +657,7 @@ class Figures:
 
     def tuning_bars(self) -> None:
         """Share of the configurations within NEAR_BEST% of the best one."""
-        for suite, panels in self.suites().items():
+        for name, suite, panels in self.files():
             versions = self.versions(panels[0])
             fig, axes = self.subplots(len(panels), 0.75 + 1.4 * len(panels))
             offsets, width = self.offsets(len(versions))
@@ -605,7 +680,7 @@ class Figures:
                 ax.set_title(p.size, loc="left", fontweight="bold")
                 ax.set_ylabel(f"Within {NEAR_BEST}% of best\n(% of configurations)")
             self.legend(fig, versions, statuses)
-            self.save(fig, f"tuning-bars-{suite}",
+            self.save(fig, f"tuning-bars-{name}",
                       ["suite", "size", "bench", "version", "status", f"within_{NEAR_BEST}pct_share",
                        "n_configurations"], rows)
 
@@ -620,9 +695,12 @@ class Figures:
             if not shown:
                 warn(f"tuning-heatmap: no sweep of {bench}")
                 continue
-            self.heatmap(bench, versions, shown)
+            if len(shown) > 1:
+                self.heatmap(bench, bench, versions, shown)
+            for p in shown:
+                self.heatmap(f"{bench}-{p.size}", bench, versions, [p])
 
-    def heatmap(self, bench: str, versions: list[str], panels: list[Panel]) -> None:
+    def heatmap(self, name: str, bench: str, versions: list[str], panels: list[Panel]) -> None:
         """One tuning-heatmap file: a row per size, a column per version."""
         # pylint: disable=import-outside-toplevel,too-many-locals
         from matplotlib.colors import LinearSegmentedColormap
@@ -667,7 +745,7 @@ class Figures:
         fig.legend(handles=[Patch(facecolor="#efefef", edgecolor="#bbbbbb", hatch="////",
                                   label="every configuration stopped as too slow")],
                    loc="outside upper center", frameon=False, borderaxespad=0.2)
-        self.save(fig, f"tuning-heatmap-{bench}",
+        self.save(fig, f"tuning-heatmap-{name}",
                   ["suite", "size", "bench", "version", "param_1", "param_2", "time_over_best"], rows)
 
 
