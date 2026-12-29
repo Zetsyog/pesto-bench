@@ -24,6 +24,7 @@ scripts/article/loadbalance.py run -b gemm -z xl2  # smoke test
 scripts/article/loadbalance.py run --skip-done     # everything; resumes a batch of the same --date
 scripts/article/loadbalance.py report
 scripts/article/loadbalance.py report --format ods -o results/loadbalance/lb.generated.ods
+scripts/article/loadbalance.py report --view pivot -z xl --columns balance_volume,balance_time  # compare versions
 ```
 
 `-s -e -b -z --schedule` filter as in `run.py`, for the three subcommands.
@@ -40,9 +41,26 @@ scripts/article/loadbalance.py report --format ods -o results/loadbalance/lb.gen
 
 | `report` option | |
 |---|---|
-| `--columns` | indicators shown, default `balance_volume,balance_time,util64_time,team,busy,flops,worst_region,overhead`; also `util64_volume,regions,uncounted,total_points,mem_bw` |
+| `--view long\|pivot` | `long` (default): one row per run. `pivot`: compare the versions of each benchmark, see below |
+| `--columns` | indicators shown, default `balance_volume,balance_time,util64_time,team,busy,flops,worst_region,overhead`; also `best_time,util64_volume,regions,uncounted,total_points,mem_bw` |
 | `-f table\|markdown\|csv\|ods`, `-o FILE`, `--force` | output; ods: one sheet per suite and size |
 | `--date` | only this date directory; by default the latest result of each entry |
+
+`--view pivot` puts the versions of a benchmark side by side: one row per benchmark, one column
+per version (experiment without its suite prefix, and schedule: `pesto-hybrid`, `pluto static`,
+`pluto dynamic`...), for each suite and size. `best_time` is added before the default columns.
+
+- `table`, `markdown`: one table per indicator, then the notes; `-` is a version without a result,
+  an empty cell an indicator that was not measured;
+- `csv`: a single table, one row per benchmark and indicator;
+- `ods`: one sheet per suite and size, the versions grouped under each indicator. The best version
+  of each benchmark is green (all of them when equal at the displayed precision), by conditional
+  formatting: the colors follow the values when a cell is edited. `team`, `regions`, `uncounted`,
+  `total_points`, `overhead` and `mem_bw` don't rank the versions and have no color.
+
+The `.ods` of both views ends with a `Metrics` sheet that explains the indicators it contains.
+
+`-e` and `--schedule` choose the versions; `--schedule` drops Pesto, which has no schedule.
 
 ## Which configuration
 

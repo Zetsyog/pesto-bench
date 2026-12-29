@@ -1,15 +1,16 @@
 """Minimal OpenDocument spreadsheet (.ods) writer, standard library only.
 
-Used by scripts/article/results.py --format ods. A sheet is a list of rows, a row a list of
-Cell; a cell holds a number or a text, optionally a formula (OpenFormula, with its cached
-value), a note (shown as a cell comment) and a style (one of STYLES_USED).
+Used by scripts/article/results.py and loadbalance.py --format ods. A sheet is a list of rows,
+a row a list of Cell; a cell holds a number or a text, optionally a formula (OpenFormula, with
+its cached value), a note (shown as a cell comment) and a style (one of STYLES_USED, or a key
+of the highlights of its sheet).
 """
 
 import zipfile
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional, Union
+from typing import Iterable, Optional, Union
 from xml.sax.saxutils import escape, quoteattr
 
 MIMETYPE = "application/vnd.oasis.opendocument.spreadsheet"
@@ -47,6 +48,10 @@ STYLES = f"""<?xml version="1.0" encoding="UTF-8"?>
   <style:table-cell-properties fo:background-color="#ffc7ce"/>
   <style:text-properties fo:color="#9c0006"/>
  </style:style>
+ <style:style style:name="Best" style:family="table-cell">
+  <style:table-cell-properties fo:background-color="#c6efce"/>
+  <style:text-properties fo:color="#006100" fo:font-weight="bold"/>
+ </style:style>
 </office:styles></office:document-styles>
 """
 
@@ -60,6 +65,10 @@ AUTOMATIC_STYLES = """
   <style:paragraph-properties fo:text-align="center"/>
   <style:text-properties fo:font-weight="bold"/>
  </style:style>
+ <style:style style:name="wrap" style:family="table-cell">
+  <style:table-cell-properties fo:wrap-option="wrap" style:vertical-align="top"/>
+ </style:style>
+ <style:style style:name="best" style:family="table-cell" style:parent-style-name="Best"/>
 """
 
 
@@ -75,7 +84,8 @@ def speedup_style(index: int, name: str) -> str:
         + " </style:style>"
     )
 
-STYLES_USED = ("header", "speedup")  # header: bold, shaded; speedup: green > 1, red < 1
+# header: bold, shaded; speedup: green > 1, red < 1; wrap: long text; best: as a highlighted cell
+STYLES_USED = ("header", "speedup", "wrap", "best")
 
 
 @dataclass
@@ -86,7 +96,19 @@ class Cell:
     formula: Optional[str] = None  # OpenFormula without "of:=", e.g. "MIN([.C3];[.E3])"
     note: Optional[str] = None
     span: int = 1  # columns spanned (merged cells)
-    style: Optional[str] = None  # one of STYLES_USED
+    style: Optional[str] = None  # one of STYLES_USED, or a key of Sheet.highlights
+
+
+@dataclass
+class Highlight:
+    """Conditional style of a block of columns: in each row, the best value is green (all of
+    them when equal once rounded to decimals), if the row has several values to compare."""
+
+    col: int  # first column, from 0
+    ncols: int
+    row: int  # first row, from 0
+    decimals: int  # also the number format
+    best: Optional[str] = None  # "MAX", "MIN", or None: number format only
 
 
 @dataclass
@@ -95,6 +117,8 @@ class Sheet:
 
     name: str
     rows: list[list[Cell]] = field(default_factory=list)
+    highlights: dict[str, Highlight] = field(default_factory=dict)  # by cell style name
+    widths: list[float] = field(default_factory=list)  # column widths in cm (default 2.8 each)
 
 
 def column_letter(index: int) -> str:
@@ -112,16 +136,38 @@ def ref(col: int, row: int) -> str:
     return f"[.{column_letter(col)}{row + 1}]"
 
 
+def highlight_style(index: int, sheet: Sheet, key: str) -> str:
+    """The style of highlight key of sheet index. References are relative to the first cell of
+    the block, with absolute columns for the range compared."""
+    h = sheet.highlights[key]
+    name = f"{key}_{index}"
+    first, last, row = column_letter(h.col), column_letter(h.col + h.ncols - 1), h.row + 1
+    out = (f' <number:number-style style:name="{name}_n"><number:number number:decimal-places="{h.decimals}"'
+           f' number:min-decimal-places="{h.decimals}" number:min-integer-digits="1"/></number:number-style>\n'
+           f' <style:style style:name="{name}" style:family="table-cell" style:data-style-name="{name}_n">\n')
+    if h.best:
+        cell, block = f"[.{first}{row}]", f"[.${first}{row}:.${last}{row}]"
+        cond = (f"is-true-formula(AND(ISNUMBER({cell});COUNT({block})>1;"
+                f"ROUND({cell};{h.decimals})=ROUND({h.best}({block});{h.decimals})))")
+        base = "'" + sheet.name.replace("'", "''") + f"'.{first}{row}"
+        out += (f'  <style:map style:condition={quoteattr(cond)} style:apply-style-name="Best"'
+                f" style:base-cell-address={quoteattr(base)}/>\n")
+    return out + " </style:style>"
+
+
 def _number(value: Union[float, int]) -> str:
     return repr(float(value)) if isinstance(value, float) else str(value)
 
 
-def _cell_xml(cell: Cell, sheet_index: int) -> str:
+def _cell_xml(cell: Cell, sheet_index: int, highlights: Iterable[str] = ()) -> str:
     attrs = []
     if cell.style:
-        if cell.style not in STYLES_USED:
+        if cell.style in highlights:
+            name = f"{cell.style}_{sheet_index}"
+        elif cell.style in STYLES_USED:
+            name = f"speedup{sheet_index}" if cell.style == "speedup" else cell.style
+        else:
             raise ValueError(f"unknown cell style {cell.style!r}")
-        name = f"speedup{sheet_index}" if cell.style == "speedup" else cell.style
         attrs.append(f'table:style-name="{name}"')
     if cell.span > 1:
         attrs.append(f'table:number-columns-spanned="{cell.span}"')
@@ -152,13 +198,20 @@ def content_xml(sheets: list[Sheet]) -> str:
     parts = [f'<?xml version="1.0" encoding="UTF-8"?>\n<office:document-content {NS}>',
              "<office:automatic-styles>", AUTOMATIC_STYLES,
              *(speedup_style(i, sheet.name) for i, sheet in enumerate(sheets)),
+             *(highlight_style(i, sheet, key) for i, sheet in enumerate(sheets) for key in sheet.highlights),
+             *(f' <style:style style:name="col{i}_{j}" style:family="table-column">'
+               f'<style:table-column-properties style:column-width="{w}cm"/></style:style>'
+               for i, sheet in enumerate(sheets) for j, w in enumerate(sheet.widths)),
              "</office:automatic-styles>", "<office:body><office:spreadsheet>"]
     for index, sheet in enumerate(sheets):
         ncols = max((sum(c.span for c in row) for row in sheet.rows), default=1) or 1
         parts.append(f"<table:table table:name={quoteattr(sheet.name)}>")
-        parts.append(f'<table:table-column table:style-name="col" table:number-columns-repeated="{ncols}"/>')
+        parts += [f'<table:table-column table:style-name="col{index}_{j}"/>' for j in range(len(sheet.widths))]
+        if ncols > len(sheet.widths):
+            parts.append('<table:table-column table:style-name="col"'
+                         f' table:number-columns-repeated="{ncols - len(sheet.widths)}"/>')
         for row in sheet.rows:
-            parts.append("<table:table-row>" + "".join(_cell_xml(c, index) for c in row)
+            parts.append("<table:table-row>" + "".join(_cell_xml(c, index, sheet.highlights) for c in row)
                          + ("" if row else "<table:table-cell/>") + "</table:table-row>")
         parts.append("</table:table>")
     parts.append("</office:spreadsheet></office:body></office:document-content>\n")

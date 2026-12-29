@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 from pathlib import Path
 
@@ -371,6 +372,60 @@ class ReportTest(unittest.TestCase):
         self.assertIn("uncounted regions", rows[0][2])
         self.assertIn("total points differ", rows[1][2])
         self.assertEqual(rows[1][1][-2:], [0.9, "2..64"])
+
+    def comparisons(self, columns):
+        with tempfile.TemporaryDirectory() as d:
+            config_path = Path(d) / "c.toml"
+            config_path.write_text(CONFIG.format(results=d))
+            order = lb.results.Order(lb.article.load_config(config_path))
+        lu = self.summary("pb-pesto", None, 7)
+        lu["entry"]["bench"] = "lu"
+        return lb.compare_versions(
+            [lu, self.summary("pb-pluto", "dynamic", 10), self.summary("pb-pluto", "static", 10),
+             self.summary("pb-pesto", None, 10, uncounted=3)], columns, order)
+
+    def test_pivot_puts_versions_side_by_side(self):
+        columns = ["best_time", "balance_volume"]
+        (comp,) = comparisons = self.comparisons(columns)
+        self.assertEqual(comp.versions, ["pesto", "pluto static", "pluto dynamic"])
+        times, volume, notes = lb.pivot_tables(comparisons, columns)
+        self.assertEqual(times.rows[0], ["gemm", "1.000000", "1.000000", "1.000000"])
+        self.assertEqual(volume.title, "pb xl, volume avg/max")
+        self.assertEqual(volume.header, ["bench"] + comp.versions)
+        self.assertEqual(volume.rows, [["gemm", "0.900", "0.900", "0.900"], ["lu", "0.900", "-", "-"]])
+        self.assertEqual(notes.rows, [["gemm", "uncounted regions (pesto)"]])
+
+    def test_pivot_csv_and_ods(self):
+        columns = ["best_time", "balance_volume"]
+        comparisons = self.comparisons(columns)
+        table = lb.pivot_csv_table(comparisons, columns)
+        self.assertEqual(table.rows[3], ["pb", "xl", "lu", "volume avg/max", "0.900", "", "", ""])
+        (sheet,) = lb.pivot_sheets(comparisons, columns)
+        self.assertEqual([c.span for c in sheet.rows[0]], [1, 3, 3, 1])
+        self.assertEqual([c.value for c in sheet.rows[3]], ["lu", 1.0, None, None, 0.9, None, None, None])
+
+    def test_ods_highlights_the_best_version(self):
+        columns = ["best_time", "balance_volume", "team", "overhead"]
+        (sheet,) = lb.pivot_sheets(self.comparisons(columns), columns)
+        self.assertEqual({k: (h.col, h.ncols, h.row, h.best) for k, h in sheet.highlights.items()},
+                         {"m0": (1, 3, 2, "MIN"), "m1": (4, 3, 2, "MAX"), "m3": (10, 3, 2, None)})
+        self.assertEqual([c.style for c in sheet.rows[2]],
+                         [None] + ["m0"] * 3 + ["m1"] * 3 + [None] * 3 + ["m3"] * 3 + [None])
+        xml = lb.ods.content_xml([sheet])
+        ET.fromstring(xml)
+        self.assertIn("ROUND([.E3];3)=ROUND(MAX([.$E3:.$G3]);3)", xml)
+        self.assertIn("ROUND([.B3];6)=ROUND(MIN([.$B3:.$D3]);6)", xml)
+        self.assertEqual(xml.count("<style:map style:condition=\"is-true-formula"), 2)  # overhead: no color
+
+    def test_metrics_sheet_explains_every_column(self):
+        self.assertEqual(set(lb.METRIC_HELP), set(lb.METRICS))
+        columns = list(lb.METRICS)
+        for pivot in (True, False):
+            sheet = lb.metrics_sheet(columns, pivot)
+            names = [r[0].value for r in sheet.rows if r]
+            self.assertEqual(names[1:1 + len(columns)], [lb.METRICS[c][0] for c in columns])
+            self.assertEqual("Color" in names, pivot)
+            ET.fromstring(lb.ods.content_xml([sheet]))
 
 
 if __name__ == "__main__":

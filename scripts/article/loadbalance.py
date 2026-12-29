@@ -4,6 +4,7 @@
     scripts/article/loadbalance.py best [--list]              # best params -> manifest
     scripts/article/loadbalance.py run [-b gemm -z xl2]       # instrument, build, measure
     scripts/article/loadbalance.py report [--format ods -o lb.generated.ods]
+    scripts/article/loadbalance.py report --view pivot        # versions side by side
 
 `best` takes, for every run (suite, size, experiment, bench, Pluto schedule), the parameters
 of its best re-measured configuration (lowest trimmed mean of the perf phase among the
@@ -33,6 +34,7 @@ import sys
 import time
 import tomllib
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -524,6 +526,7 @@ def _team(s: dict) -> Optional[str]:
 
 
 METRICS: dict[str, tuple[str, Callable[[dict], Any]]] = {
+    "best_time": ("best time", lambda s: _get(s, "entry", "trimmed_mean")),
     "balance_volume": ("volume avg/max", lambda s: _get(s, "variants", "volume", "median", "balance_volume")),
     "util64_volume": ("volume util64", lambda s: _get(s, "variants", "volume", "median", "util64_volume")),
     "balance_time": ("time avg/max", lambda s: _get(s, "variants", "time", "median", "balance_time")),
@@ -538,7 +541,77 @@ METRICS: dict[str, tuple[str, Callable[[dict], Any]]] = {
     "mem_bw": ("likwid MB/s", _likwid("MEM", "mem_bw_sum")),
     "worst_region": ("worst nest", _worst_region),
 }
+INTEGER_COLUMNS = {"team", "regions", "uncounted", "total_points"}  # no decimals
 DEFAULT_COLUMNS = ["balance_volume", "balance_time", "util64_time", "team", "busy", "flops", "worst_region", "overhead"]
+
+
+# column -> (best value: "MAX", "MIN" or None when no value is better, measured by, meaning)
+METRIC_HELP: dict[str, tuple[Optional[str], str, str]] = {
+    "best_time": ("MIN", "article sweep", "Kernel time in seconds of the best configuration, without "
+                  "instrumentation (trimmed mean of its repeated runs)."),
+    "balance_volume": ("MAX", "volume", "Balance of the work: iterations executed per thread, average over the "
+                       "team / maximum, summed over the parallel regions. 1 is perfect; 0.5 means that the "
+                       "busiest thread does twice the average."),
+    "util64_volume": ("MAX", "volume", "Same as volume avg/max, but over every available thread instead of the "
+                      "team of the region: lower when a region runs on fewer threads and leaves cores idle."),
+    "balance_time": ("MAX", "time", "Balance of the busy time per thread, average over the team / maximum, summed "
+                     "over the parallel regions. Unlike the volume, it includes the effects of locality, NUMA "
+                     "and frequency."),
+    "util64_time": ("MAX", "time", "Same as time avg/max, but over every available thread instead of the team of "
+                    "the region."),
+    "team": (None, "volume", "Smallest..largest number of threads used by the parallel regions."),
+    "regions": (None, "volume", "Number of parallel regions executed."),
+    "uncounted": (None, "volume", "Parallel regions with time but no counted iteration. Must be 0: otherwise the "
+                  "volume indicators of this version are wrong."),
+    "total_points": (None, "volume", "Iterations counted over all threads. Can differ between Pesto and Pluto when "
+                     "one fuses statements that the other distributes."),
+    "overhead": (None, "time", "Kernel time of the instrumented build / best time: how much the measurement disturbs "
+                 "the run. Near 1, the time indicators are reliable; it does not rank the versions."),
+    "busy": ("MAX", "likwid-kernel, CLOCK", "Unhalted cycles per core, average / maximum, over the whole kernel "
+             "(sequential parts included) and every core. Waiting threads sleep, so they do not count as busy."),
+    "flops": ("MAX", "likwid-kernel, FLOPS_DP", "Double-precision operations per core, average / maximum: balance of "
+              "the useful floating-point work."),
+    "mem_bw": (None, "likwid-kernel, MEM", "Memory bandwidth in MB/s, all sockets. Helps to explain a time imbalance "
+               "that the volume does not show; higher is not better by itself."),
+    "worst_region": ("MAX", "likwid-regions, CLOCK", "Least balanced parallel loop nest: smallest average / maximum of "
+                     "the per-core run time over the nests. A very short nest can dominate it."),
+}
+
+
+def metrics_sheet(columns: list[str], pivot: bool):
+    """The sheet that explains the indicators of the file, its colors and its notes."""
+    def head(*texts: str) -> list:
+        return [ods.Cell(t, style="header") for t in texts]
+
+    def line(*texts: str) -> list:
+        return [ods.Cell(t, style="wrap") for t in texts]
+
+    best = {"MAX": "highest", "MIN": "lowest", None: "not ranked"}
+    rows = [head("Metric", "Best value", "Measured by", "Meaning")]
+    for col in dict.fromkeys(["best_time"] * (not pivot) + columns):
+        direction, source, meaning = METRIC_HELP[col]
+        rows.append(line(METRICS[col][0], best[direction], source, meaning))
+    if pivot:
+        rows += [[], head("Color", "", "", "Meaning"), [
+            ods.Cell("best", style="best"), *line("", "", "Best version of the benchmark for this metric. Several "
+                     "versions are green when they are equal at the displayed precision. No color when the metric is "
+                     "not ranked or only one version was measured."),
+        ]]
+    rows += [
+        [], head("Comparison", "", "", "How to read it"),
+        line("Pesto / Pluto static", "", "", "The balance that each tiling builds by itself: the comparison to use to "
+             "judge the tilings."),
+        line("Pluto static / dynamic, guided", "", "", "What the OpenMP runtime recovers from the initial imbalance."),
+        line("Pesto / Pluto dynamic, guided", "", "", "Mixes both effects: no conclusion on the tilings alone."),
+        line("Balance / best time", "", "", "A better balance is not always a faster run: vectorization, locality and "
+             "tile sizes also count, and each version uses its own best tile sizes."),
+        [], head("Note", "", "", "Meaning"),
+        line("uncounted regions", "", "", "The instrumentation missed a loop: ignore the volume indicators."),
+        line("total points differ between variants", "", "", "The versions do not count the same number of iterations: "
+             "compare their volume indicators with care."),
+        line("options changed", "", "", "Built with other options than those of the run that gave the best time."),
+    ]
+    return ods.Sheet("Metrics", rows, widths=[5.5, 2.8, 5.0, 18.0])
 
 
 def scan_summaries(out: Path, dates: list[str]) -> list[dict]:
@@ -596,9 +669,109 @@ def report_rows(summaries: list[dict], columns: list[str], order) -> list[tuple[
     return rows
 
 
+def version_label(suite: str, experiment: str, schedule: Optional[str]) -> str:
+    """Short name of a version of a benchmark: "pesto-hybrid", "pluto static"."""
+    return experiment.removeprefix(f"{suite}-") + (f" {schedule}" if schedule else "")
+
+
+@dataclass
+class Comparison:
+    """The versions of every benchmark of one suite and size, side by side."""
+
+    suite: str
+    size: str
+    versions: list[str]
+    # (bench, {version: {column: value}}, notes); a version that was not measured is absent
+    benches: list[tuple[str, dict[str, dict[str, Any]], str]]
+
+
+def compare_versions(summaries: list[dict], columns: list[str], order) -> list[Comparison]:
+    """One Comparison per suite and size, everything in config order."""
+    groups: dict[tuple, list[tuple[tuple, list[Any], str]]] = {}
+    for row in report_rows(summaries, columns, order):
+        groups.setdefault(tuple(row[1][:2]), []).append(row)
+    out = []
+    for (suite, size), rows in groups.items():
+        versions: list[str] = []
+        benches: dict[str, dict[str, dict[str, Any]]] = {}
+        notes: dict[str, dict[str, list[str]]] = {}  # bench -> note -> versions
+        # by experiment then schedule, whatever the benchmarks each version covers
+        for _, values, note in sorted(rows, key=lambda r: (r[0][2], r[0][4])):
+            bench, experiment, schedule = values[2:5]
+            version = version_label(suite, experiment, schedule)
+            if version not in versions:
+                versions.append(version)
+            benches.setdefault(bench, {})[version] = dict(zip(columns, values[-len(columns):]))
+            for n in note.split("; ") if note else []:
+                notes.setdefault(bench, {}).setdefault(n, []).append(version)
+        out.append(Comparison(suite, size, versions, [
+            (b, benches[b], "; ".join(
+                n if len(vs) == len(benches[b]) else f"{n} ({', '.join(vs)})"
+                for n, vs in notes.get(b, {}).items()))
+            for b in sorted(benches, key=lambda b: order("bench", b))
+        ]))
+    return out
+
+
+def _fmt_metric(column: str, value: Any) -> str:
+    return results.fmt_time(value) if column == "best_time" else _fmt(value)
+
+
+def pivot_tables(comparisons: list[Comparison], columns: list[str]) -> list:
+    """Per suite and size: one table per indicator (benchmarks x versions), then the notes."""
+    tables = []
+    for c in comparisons:
+        for col in columns:
+            tables.append(results.Table(f"{c.suite} {c.size}, {METRICS[col][0]}", ["bench"] + c.versions, [
+                [bench] + [_fmt_metric(col, cells[v][col]) if v in cells else "-" for v in c.versions]
+                for bench, cells, _ in c.benches
+            ]))
+        noted = [[bench, notes] for bench, _, notes in c.benches if notes]
+        if noted:
+            tables.append(results.Table(f"{c.suite} {c.size}, notes", ["bench", "notes"], noted))
+    return tables
+
+
+def pivot_csv_table(comparisons: list[Comparison], columns: list[str]):
+    """A single table, one row per benchmark and indicator: CSV has no table titles."""
+    versions = list(dict.fromkeys(v for c in comparisons for v in c.versions))
+    return results.Table("", ["suite", "size", "bench", "indicator"] + versions + ["notes"], [
+        [c.suite, c.size, bench, METRICS[col][0]]
+        + [_fmt_metric(col, cells[v][col]) if v in cells else "" for v in versions] + [notes]
+        for c in comparisons for bench, cells, notes in c.benches for col in columns
+    ])
+
+
+def pivot_sheets(comparisons: list[Comparison], columns: list[str]) -> list:
+    """One sheet per suite and size: a row per benchmark, the versions grouped by indicator."""
+    sheets = []
+    for c in comparisons:
+        top, sub = [ods.Cell(style="header")], [ods.Cell("bench", style="header")]
+        for col in columns:
+            top.append(ods.Cell(METRICS[col][0], span=len(c.versions), style="header"))
+            sub += [ods.Cell(v, style="header") for v in c.versions]
+        top.append(ods.Cell(style="header"))
+        sub.append(ods.Cell("notes", style="header"))
+        rows = [top, sub]
+        n = len(c.versions)
+        highlights = {
+            f"m{i}": ods.Highlight(col=1 + i * n, ncols=n, row=len(rows), best=METRIC_HELP[col][0],
+                                   decimals=6 if col == "best_time" else 3)
+            for i, col in enumerate(columns) if col not in INTEGER_COLUMNS
+        }
+        for bench, cells, notes in c.benches:
+            rows.append([ods.Cell(bench)]
+                        + [ods.Cell(cells.get(v, {}).get(col), style=f"m{i}" if f"m{i}" in highlights else None)
+                           for i, col in enumerate(columns) for v in c.versions]
+                        + [ods.Cell(notes or None)])
+        sheets.append(ods.Sheet(ods.sheet_name(f"{c.suite} {c.size}"), rows, highlights))
+    return sheets
+
+
 def cmd_report(args: argparse.Namespace, config: dict) -> int:
     """Print or write the indicators."""
-    columns = args.columns or DEFAULT_COLUMNS
+    pivot = args.view == "pivot"
+    columns = args.columns or (["best_time"] if pivot else []) + DEFAULT_COLUMNS
     unknown = [c for c in columns if c not in METRICS]
     if unknown:
         print(f"error: unknown column(s) {unknown}; known: {', '.join(METRICS)}", file=sys.stderr)
@@ -607,7 +780,9 @@ def cmd_report(args: argparse.Namespace, config: dict) -> int:
     if not summaries:
         print("No result found.", file=sys.stderr)
         return 2
-    rows = report_rows(summaries, columns, results.Order(config))
+    order = results.Order(config)
+    rows = report_rows(summaries, columns, order)
+    comparisons = compare_versions(summaries, columns, order) if pivot else []
     header = ["suite", "size", "bench", "experiment", "schedule", "params", "best time"] + \
         [METRICS[c][0] for c in columns] + ["notes"]
     if args.format == "ods":
@@ -617,13 +792,21 @@ def cmd_report(args: argparse.Namespace, config: dict) -> int:
         if args.output.exists() and not args.force:
             print(f"error: {args.output} exists (--force to overwrite)", file=sys.stderr)
             return 2
+        if pivot:
+            ods.write_ods(args.output, pivot_sheets(comparisons, columns) + [metrics_sheet(columns, pivot)])
+            print(f"{args.output}: {sum(len(c.benches) for c in comparisons)} rows")
+            return 0
         sheets: dict[str, Any] = {}
         for _, values, notes in rows:
             name = ods.sheet_name(f"{values[0]} {values[1]}")
             sheet = sheets.setdefault(name, ods.Sheet(name, [[ods.Cell(h, style="header") for h in header]]))
             sheet.rows.append([ods.Cell(v) for v in values] + [ods.Cell(notes or None)])
-        ods.write_ods(args.output, list(sheets.values()))
+        ods.write_ods(args.output, [*sheets.values(), metrics_sheet(columns, pivot)])
         print(f"{args.output}: {len(rows)} rows")
+        return 0
+    if pivot:
+        tables = [pivot_csv_table(comparisons, columns)] if args.format == "csv" else pivot_tables(comparisons, columns)
+        print(results.render(tables, args.format))
         return 0
     table = results.Table("", header, [[_fmt(v) for v in values] + [notes] for _, values, notes in rows])
     print(results.render([table], args.format))
@@ -677,7 +860,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     filters(p)
     p.add_argument("--date", dest="date_filter", action="append", default=[], help="only this date directory")
     p.add_argument("--columns", type=lambda s: s.split(","), default=None,
-                   help=f"default {','.join(DEFAULT_COLUMNS)}; known: {','.join(METRICS)}")
+                   help=f"default {','.join(DEFAULT_COLUMNS)} (after best_time with --view pivot); "
+                   f"known: {','.join(METRICS)}")
+    p.add_argument("--view", choices=("long", "pivot"), default="long",
+                   help="long (default): one row per run; pivot: the versions of a benchmark (experiment, "
+                   "schedule) side by side, one table per indicator")
     p.add_argument("-f", "--format", choices=("table", "markdown", "csv", "ods"), default="table")
     p.add_argument("-o", "--output", type=Path, default=None)
     p.add_argument("--force", action="store_true")
