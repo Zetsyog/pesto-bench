@@ -53,6 +53,12 @@ flags = { xl = "-DREAD_FROM_INPUT_FILE={datasets}/cholesky_xl.bin", xl2 = "-DREA
 [suite.polybench.bench.lu]
 flags = { xl = "-DREAD_FROM_INPUT_FILE={datasets}/cholesky_xl.bin", xl2 = "-DREAD_FROM_INPUT_FILE={datasets}/cholesky_2xl.bin" }
 
+# gramschmidt: no FMA contraction in the output check (baseline and candidates),
+# so that the original and transformed codes round the same way. The timed builds
+# do not get this flag.
+[suite.polybench.bench.gramschmidt]
+extra_args = "--output-dump-flags=-ffp-contract=off"
+
 [suite.npdp]
 root = "$NPDP_DIR"
 bench_dir = "{root}/{path}"
