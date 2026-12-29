@@ -56,7 +56,10 @@ NO_PARALLEL_LOOP = "no '#pragma omp parallel for' region found"  # tools/loadbal
 RUN_SINCE = {
     # faster on 2026-12-15, but with older sources, and the balance is that of 2026-12-28
     ("polybench", "xl2", "polybench-pesto-tpz", "trisolv"): "2026-12-28",
+    # 1% faster on 2026-12-14, with the same tile sizes, but before the last campaign
+    ("polybench", "xl", "polybench-pesto-tpz", "seidel-2d"): "2026-12-24",
 }
+ARTICLE_SINCE = "2026-12-14"  # older runs used older Pesto sources
 LEGEND = {
     "*": "interrupted run (partial results)",
     "!": "stddev above the --noise threshold",

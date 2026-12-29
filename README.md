@@ -46,6 +46,7 @@ NPDP_Bench commit) are at the top of `scripts/fetch_deps.sh`.
 | `patches/` | patches applied to Pluto when it is built, and to PolyBench when it is fetched |
 | `experiments/article.toml`, `scripts/article/run.py` | the article experiments: one config, one runner ([doc](doc/Experiments.md)) |
 | `scripts/article/loadbalance.py`, `tools/loadbalance/` | load-balance evaluation of the best configuration of each article run: instrumentation, LIKWID counters, report ([doc](doc/LoadBalance.md)) |
+| `scripts/article/overhead.py`, `tools/overhead/` | cost of the Trahrhe functions in the best Pesto configurations, and comparison of their dichotomy and exact forms ([doc](doc/Overhead.md)) |
 | `scripts/article/plots.py` | figures of the article: times, speedups, load balance, tuning ([doc](doc/Experiments.md#figures)) |
 | `polybench_data.json` | PolyBench dataset sizes and FLOP counts |
 
