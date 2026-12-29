@@ -262,7 +262,7 @@ pluto_flags_extra = "--diamond-tile"
 suite = "npdp"
 tool = "pesto"
 source = { l = "{bench}.pesto.c", xl = "{bench}.pesto.c" }
-timeout = { l = 5, xl = 7 }
+timeout = { l = 5, xl = 10 }
 gen_maxcut = true
 benchmarks = ["counting", "counting_im", "mcm", "knuth", "triang", "nussinov", "mcc", "nw", "sw"]
 params.l = { DIV0 = "[2,128,pow2]", DIV1 = "[8,256,pow2]", DIV2 = "[16,1024,pow2]" }
@@ -271,7 +271,7 @@ params.xl = { DIV0 = "[2,512,pow2]", DIV1 = "[8,512,pow2]", DIV2 = "[2,512,pow2]
 [experiment.npdp-pluto]
 suite = "npdp"
 tool = "pluto"
-timeout = { l = 5, xl = 7 }
+timeout = { l = 5, xl = 10 }
 pluto_flags = "--tile --parallel --diamond-tile --nounroll --prevector"
 benchmarks = ["counting", "counting_im", "mcm", "knuth", "triang", "nussinov", "mcc", "nw", "sw"]
 params = { T0 = "[2,512,pow2]", T1 = "[2,512,pow2]", T2 = "[2,512,pow2]" }
