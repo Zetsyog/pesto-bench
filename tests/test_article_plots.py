@@ -227,6 +227,22 @@ class PlotsTest(unittest.TestCase):
         fig.panels = [plots.Panel("pb", "xl", [], [], {}, t) for t in ("rect", "tpz")]
         self.assertEqual([name for name, _, _ in fig.files()], ["pb-rect-xl", "pb-tpz-xl"])
 
+    def test_tuning_curves_of_the_smallest_and_largest_sizes(self):
+        """One column per group, a single size in each; nothing if a group has only one size."""
+        self.write("pb-pesto-hybrid", "gemm", 1.0)
+        args = plots.parse_args(["tuning-curve", "--loadbalance-dir", str(self.dir / "lb")])
+        groups = {}
+        for p in plots.load_panels(self.config, args):
+            groups.setdefault(p.group, []).append(p)
+        ranks = plots.Figures.size_ranks(groups)
+        self.assertEqual(
+            {name: [[(p.group, p.size) for p in column] for column in columns]
+             for name, columns in ranks.items()},
+            {"small": [[("pb-rect", "xl")], [("pb-tpz", "xl")]],
+             "large": [[("pb-rect", "xl2")], [("pb-tpz", "xl2")]]},
+        )
+        self.assertEqual(plots.Figures.size_ranks({g: p[:1] for g, p in groups.items()}), {})
+
     def test_geomean(self):
         self.assertAlmostEqual(plots.geomean([4.0, 0.25]), 1.0)
         self.assertAlmostEqual(plots.geomean([2.0, 8.0]), 4.0)

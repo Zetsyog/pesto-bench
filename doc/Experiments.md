@@ -155,7 +155,7 @@ scales and geometric means:
 | `polybench-tpz*` | trapezoidal | those of `polybench-pesto-tpz` |
 
 The kernels come from the lists of `experiments/article.toml` (`TILINGS` in the script).
-`tuning-curve/all` has one column per tiling, `ablation` only has rectangular kernels, and
+`tuning-curve/all`, `small` and `large` have one column per tiling, `ablation` only has rectangular kernels, and
 `tuning-heatmap` has one file per kernel.
 
 ```bash
@@ -172,7 +172,7 @@ scripts/article/plots.py tuning-curve --pluto-min-tile 8 -o export/min-tile-8
 | `balance` | average / maximum of the points (volume) and busy time of the threads, from [loadbalance.py](LoadBalance.md) |
 | `balance-box` | busy time of each thread in seconds: quartiles, and whiskers at the fastest and the slowest thread. One file per size |
 | `ablation` | time of full algebraic tiling (`-atiling`) / time of the hybrid, above 1 when the hybrid is faster. One file per size, once both have results |
-| `tuning-curve` | share of the sweep's configurations at most X% slower than the best one, median over the benchmarks and sizes. One column per tiling and suite |
+| `tuning-curve` | share of the sweep's configurations at most X% slower than the best one, median over the benchmarks. One column per tiling and suite; `all` pools the sizes, `small` and `large` have the smallest and the largest size of each suite |
 | `tuning-bars` | the same share at 10%, for each benchmark |
 | `tuning-heatmap` | time over the first two tile parameters (best value of the others) |
 

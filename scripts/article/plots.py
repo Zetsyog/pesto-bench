@@ -731,11 +731,20 @@ class Figures:
         """Share of the configurations close to the best one, median over the benchmarks."""
         groups = self.groups()
         self.curves("all", list(groups.values()))
+        for name, columns in self.size_ranks(groups).items():
+            self.curves(name, columns)
         for group, panels in groups.items():
             for p in panels if len(panels) > 1 else []:
-                self.curves(f"{group}-{p.size}", [[p]], f", {p.size}")
+                self.curves(f"{group}-{p.size}", [[p]])
 
-    def curves(self, name: str, groups: list[list[Panel]], size: str = "") -> None:
+    @staticmethod
+    def size_ranks(groups: dict[str, list[Panel]]) -> dict[str, list[list[Panel]]]:
+        """The smallest and the largest size of every group: the suites do not have the same sizes."""
+        if len(groups) < 2 or any(len(panels) < 2 for panels in groups.values()):
+            return {}
+        return {name: [[panels[i]] for panels in groups.values()] for name, i in (("small", 0), ("large", -1))}
+
+    def curves(self, name: str, groups: list[list[Panel]]) -> None:
         """One tuning-curve file: a column per group."""
         fig, axes = self.subplots(1, 2.15, cols=len(groups), width=COLUMN_WIDTH, sharey=True)
         above = list(range(0, MAX_ABOVE + 1))
@@ -755,7 +764,7 @@ class Figures:
             ax.set_xlim(0, MAX_ABOVE)
             ax.set_ylim(bottom=0)
             ax.grid()
-            title = SUITE_NAMES.get(suite, suite) + size
+            title = SUITE_NAMES.get(suite, suite) + (f", {panels[0].size}" if len(panels) == 1 else "")
             if tiling:
                 title += f"\n{TILING_NAMES[tiling]}"
             sep = "\n" if len(groups) > 2 else " "  # narrow columns
