@@ -16,7 +16,6 @@ __tmp.out
 .vscode
 .direnv
 .envrc
-flake.lock
 sample/
 export/
 # Devenv
