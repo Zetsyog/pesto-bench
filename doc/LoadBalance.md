@@ -36,7 +36,7 @@ scripts/article/loadbalance.py report --view pivot -z xl --columns balance_volum
 | `--nrun-volume`, `--nrun-time` | runs of the `volume` (3) and `time` (5) variants; the median is kept |
 | `--timeout` | seconds per run (600, `0` for none) |
 | `--date` | date directory of the outputs (default: today) |
-| `--skip-done` | keep the variants of an entry already measured for `--date` |
+| `--skip-done` | keep the variants of an entry already measured for `--date`, except a `time` variant without `thread_time`. Without it, the summary restarts from scratch: the variants that are not run again are lost |
 | `--likwid-cpus` | `likwid-perfctr -C` list, default `N:0-<OMP_NUM_THREADS-1>` (one thread per physical core) |
 
 | `report` option | |
@@ -89,6 +89,14 @@ schedule, environment, maxcut), it is reported in `changed_options` and in the r
 | `time` | same + `-DPESTO_LB_TIME_ONLY` | busy time per thread, per parallel region; no counter, so vectorization is kept |
 | `likwid-kernel` | marker region `kernel` around the timed kernel | hardware counters per core over the kernel |
 | `likwid-regions` | one marker region `r<k>` per parallel loop nest | hardware counters per core and per nest |
+
+The `time` variant also saves `thread_time`, the busy time of each thread over the run (0 for a
+core that no region used), drawn by the `balance-box` figure of `plots.py`. To add it to results
+made before, keeping their other variants:
+
+```bash
+scripts/article/loadbalance.py run --variants time --skip-done --date <their date>
+```
 
 Columns of the report:
 

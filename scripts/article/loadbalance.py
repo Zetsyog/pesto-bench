@@ -328,6 +328,9 @@ def variant_lb(target: Target, args: argparse.Namespace, outdir: Path, time_only
                 runs.append(report | {"kernel_time": r["kernel_time"]})
     finally:
         ftrun.cleanup()
+    if time_only:  # one list per record: that of the run with the median kernel time
+        lists = [(r["kernel_time"] or 0.0, r.pop("thread_time")) for r in runs]
+        record["thread_time"] = sorted(lists, key=lambda x: x[0])[(len(lists) - 1) // 2][1]
     record["runs"] = runs
     record["median"] = median_of(runs)
     best = target.entry.get("trimmed_mean")
@@ -421,6 +424,11 @@ def _selected_entry(e: dict, args: argparse.Namespace) -> bool:
     )
 
 
+def is_done(variant: str, record: Optional[dict]) -> bool:
+    """--skip-done: True if the record is complete. The first `time` records have no thread_time."""
+    return bool(record) and "error" not in record and (variant != "time" or "thread_time" in record)
+
+
 def evaluate(entry: dict, config: dict, args: argparse.Namespace) -> dict:
     """Run the selected variants of one entry; returns its summary (also written to disk)."""
     outdir = entry_dir(args.out, args.date, entry)
@@ -448,8 +456,7 @@ def evaluate(entry: dict, config: dict, args: argparse.Namespace) -> dict:
     if summary["changed_options"]:
         logger.warning("  options changed since the sweep: %s", ", ".join(summary["changed_options"]))
     for variant in args.variants:
-        done = summary["variants"].get(variant)
-        if args.skip_done and done and "error" not in done:
+        if args.skip_done and is_done(variant, summary["variants"].get(variant)):
             continue
         logger.info("  %s", variant)
         started = time.monotonic()

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import xml.etree.ElementTree as ET
 
 from pathlib import Path
@@ -258,12 +259,12 @@ int main(void) {
 class HeaderTest(unittest.TestCase):
     """instrument_omp.awk + tools/loadbalance/loadbalance.h on a small OpenMP program."""
 
-    def run_program(self, *defines):
+    def run_program(self, *defines, program=PROGRAM):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             src = d / "k.c"
             src.write_text("#define polybench_start_instruments\n#define polybench_stop_instruments\n"
-                           + join_for_headers(PROGRAM))
+                           + join_for_headers(program))
             out = subprocess.run(["awk", "-f", str(AWK_SCRIPT), str(src)], capture_output=True,
                                  text=True, check=True).stdout
             (d / "k.lb.c").write_text(out)
@@ -277,6 +278,7 @@ class HeaderTest(unittest.TestCase):
     def test_volume(self):
         r = self.run_program("-DPESTO_LOADBALANCE")
         self.assertFalse(r["time_only"])
+        self.assertNotIn("thread_time", r)
         self.assertEqual(r["total_points"], 100 * 100 + 99 * 100 // 2)  # multi-line header counted
         self.assertEqual(r["uncounted"], 0)
         self.assertEqual((r["regions"], r["team_min"], r["team_max"], r["P"]), (2, 2, 4, 4))
@@ -288,6 +290,16 @@ class HeaderTest(unittest.TestCase):
         self.assertTrue(r["time_only"])
         self.assertNotIn("total_points", r)
         self.assertGreater(r["balance_time"], 0)
+        times = r["thread_time"]
+        self.assertEqual(len(times), r["P"])
+        self.assertAlmostEqual(sum(times), r["time_total"], places=7)
+
+    def test_thread_time_of_idle_cores(self):
+        r = self.run_program("-DPESTO_LOADBALANCE", "-DPESTO_LB_TIME_ONLY",
+                             program=PROGRAM.replace("private(j)\n", "private(j) num_threads(2)\n"))
+        self.assertEqual((r["team_max"], r["P"]), (2, 4))
+        self.assertEqual(r["thread_time"][2:], [0.0, 0.0])
+        self.assertGreater(min(r["thread_time"][:2]), 0)
 
     def test_off_is_a_no_op(self):
         with tempfile.TemporaryDirectory() as d:
@@ -326,6 +338,40 @@ TABLE,Region kernel,Group 1 Metric Stat,CLOCK,2
 Metric,Sum,Min,Max,Avg
 Runtime (RDTSC) [s] STAT,3,1,2,1.5
 """
+
+
+class SkipDoneTest(unittest.TestCase):
+    """run --skip-done on the summaries made before thread_time."""
+
+    def test_is_done(self):
+        self.assertTrue(lb.is_done("volume", {"median": {}}))
+        self.assertTrue(lb.is_done("time", {"thread_time": [1.0]}))
+        self.assertFalse(lb.is_done("time", {"median": {}}))
+        self.assertFalse(lb.is_done("volume", {"error": "x"}))
+        self.assertFalse(lb.is_done("volume", None))
+
+    def test_only_the_old_time_record_is_measured_again(self):
+        entry = {"suite": "pb", "size": "xl", "experiment": "pb-pesto", "bench": "gemm", "schedule": None}
+        with tempfile.TemporaryDirectory() as d:
+            args = argparse.Namespace(out=Path(d), date="2026-01-01", skip_done=True,
+                                      variants=["volume", "time"])
+            path = lb.entry_dir(args.out, args.date, entry) / "summary.json"
+            path.parent.mkdir(parents=True)
+            old = {"volume": {"median": {"balance_volume": 0.9}}, "time": {"median": {}},
+                   "likwid-kernel": {"groups": {}}}
+            path.write_text(json.dumps({"entry": entry, "variants": old}))
+            measure = unittest.mock.Mock(side_effect=lambda *_: {"thread_time": [1.0, 2.0]})
+            target = unittest.mock.Mock()
+            target.changed_options.return_value = []
+            with unittest.mock.patch.object(lb, "Target", return_value=target), \
+                    unittest.mock.patch.dict(lb.VARIANT_FUNCS, {"volume": measure, "time": measure}):
+                lb.evaluate(entry, {}, args)
+                lb.evaluate(entry, {}, args)
+            self.assertEqual(measure.call_count, 1)
+            variants = json.loads(path.read_text())["variants"]
+            self.assertEqual(variants["volume"], old["volume"])
+            self.assertEqual(variants["likwid-kernel"], old["likwid-kernel"])
+            self.assertEqual(variants["time"]["thread_time"], [1.0, 2.0])
 
 
 class LikwidCsvTest(unittest.TestCase):

@@ -154,6 +154,39 @@ class PlotsTest(unittest.TestCase):
                 plots.res.RUN_SINCE, {("pb", "xl", "pb-pesto-hybrid", "gemm"): "2026-12-28"}):
             self.assertEqual(self.panel().cells["gemm", "pesto"].time, 2.0)
 
+    def test_thread_times(self):
+        self.write("pb-pesto-hybrid", "gemm", 1.0)
+        self.write("pb-pluto", "gemm", 1.0, schedule="static")
+        entry = {"suite": "pb", "size": "xl", "experiment": "pb-pesto-hybrid", "bench": "gemm",
+                 "schedule": None, "params": {"T": 8}}
+        summary = {"date": "2026-12-28", "entry": entry, "variants": {"time": {"thread_time": [1.0, 0.0]}}}
+        path = plots.lb.entry_dir(self.dir, "2026-12-28", entry) / "likwid-regions_CLOCK.csv"
+        path.parent.mkdir(parents=True)
+        path.write_text("".join(
+            f"TABLE,Region {name},Group 1 Raw,CLOCK,1\nRegion Info,HWThread 0,HWThread 1\n"
+            f"RDTSC Runtime [s],{a},{b}\n" for name, a, b in (("r0", 0.5, 0.25), ("r1", 1.0, 0))))
+
+        def times(source, s=summary):
+            return plots.thread_times(self.panel(), ["pesto", "static"], [s], self.config, source, self.dir)
+
+        self.assertEqual(times("time"), {("gemm", "pesto"): [1.0, 0.0]})
+        self.assertEqual(times("likwid"), {("gemm", "pesto"): [1.5, 0.25]})  # summed over the nests
+        self.assertEqual(times("time", summary | {"variants": {"time": {"median": {}}}}), {})
+        path.unlink()
+        self.assertEqual(times("likwid"), {})
+
+    def test_box_whiskers_are_the_extreme_threads(self):
+        self.assertEqual(plots.box_stats([0.0, 1.0, 2.0, 3.0, 100.0]),
+                         {"whislo": 0.0, "q1": 1.0, "med": 2.0, "q3": 3.0, "whishi": 100.0})
+
+    def test_a_folder_per_figure(self):
+        fig = plots.Figures.__new__(plots.Figures)
+        fig.args = plots.parse_args(["time", "-o", str(self.dir / "out")])
+        fig.plt = unittest.mock.Mock()
+        with contextlib.redirect_stdout(io.StringIO()):
+            fig.save(unittest.mock.Mock(), "time", "npdp-l", ["a"], [[None], [1]])
+        self.assertEqual((self.dir / "out" / "time" / "data" / "npdp-l.csv").read_text(), "a\n\"\"\n1\n")
+
     def test_one_file_per_size_and_one_for_all(self):
         fig = plots.Figures.__new__(plots.Figures)  # no matplotlib
         a, b = (plots.Panel("pb", z, [], [], {}) for z in ("xl", "xl2"))

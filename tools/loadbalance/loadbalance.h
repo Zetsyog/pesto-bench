@@ -10,6 +10,8 @@
  *   - uncounted regions: regions with time but no counted point, i.e. the
  *     instrumentation missed an innermost loop (only without
  * PESTO_LB_TIME_ONLY).
+ *   - thread_time: busy time of each thread over the run (0 for the cores that
+ *     no region used), for box plots; only with PESTO_LB_TIME_ONLY.
  *   - a machine-readable report line "[loadbalance-json] {...}" on stderr.
  *
  * Every macro is a no-op without -DPESTO_LOADBALANCE. With
@@ -32,6 +34,7 @@
 #define __LB_MAXTH 1024
 static long __lb_work[__LB_MAXTH];
 static double __lb_time[__LB_MAXTH];
+static double __lb_thread_time[__LB_MAXTH]; /* sum of __lb_time over the regions */
 static long __lb_wmax_sum = 0, __lb_wavg_sum = 0, __lb_wtot_sum = 0;
 static double __lb_tmax_sum = 0.0, __lb_tavg_sum = 0.0, __lb_ttot_sum = 0.0;
 /* sums of max x P, for util64 */
@@ -76,6 +79,7 @@ static void __lb_end(void) {
 			tmax = __lb_time[k];
 		}
 		tsum += __lb_time[k];
+		__lb_thread_time[k] += __lb_time[k];
 	}
 	/* a region without work (empty bounds) says nothing about balance */
 	if (wmax == 0 && tmax == 0.0) {
@@ -112,6 +116,9 @@ static double __lb_ratio(double num, double den) {
 }
 
 static void __lb_report(void) {
+#ifdef PESTO_LB_TIME_ONLY
+	int k, ncores;
+#endif
 	int tmin = __lb_team_max ? __lb_team_min : 0;
 	double bvol = __lb_ratio((double)__lb_wavg_sum, (double)__lb_wmax_sum);
 	double btime = __lb_ratio(__lb_tavg_sum, __lb_tmax_sum);
@@ -136,9 +143,17 @@ static void __lb_report(void) {
 			"\"team_min\": %d, "
 			"\"team_max\": %d, \"P\": %d, \"balance_time\": %.6f, "
 			"\"util64_time\": %.6f, "
-			"\"time_max_sum\": %.9f, \"time_total\": %.9f}\n",
+			"\"time_max_sum\": %.9f, \"time_total\": %.9f, \"thread_time\": [",
 			__lb_nreg, tmin, __lb_team_max, __lb_pmax, btime, utime,
 			__lb_tmax_sum, __lb_ttot_sum);
+	ncores = __lb_pmax > __lb_team_max ? __lb_pmax : __lb_team_max;
+	if (ncores > __LB_MAXTH) {
+		ncores = __LB_MAXTH;
+	}
+	for (k = 0; k < ncores; k++) {
+		fprintf(stderr, "%s%.9f", k ? ", " : "", __lb_thread_time[k]);
+	}
+	fprintf(stderr, "]}\n");
 #else
 	fprintf(stderr,
 			"[loadbalance-json] {\"time_only\": false, \"regions\": %d, "

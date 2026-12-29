@@ -141,9 +141,10 @@ not quite comparable, `s` sequential code: Pluto found no parallel loop, as seen
 ## Figures
 
 `scripts/article/plots.py` draws the figures of the article (vector PDF, sized for a
-two-column page) into `export/article/`, each with a `.csv` of the plotted values. Run it
+two-column page) into `export/article/`, in one folder per figure, with the plotted
+values in its `data/` folder. Run it
 again after syncing new results. Each figure is written for every size together
-(`time-npdp.pdf`) and for each size (`time-npdp-l.pdf`, `time-npdp-xl.pdf`). It needs matplotlib, which the dev shell provides.
+(`time/npdp.pdf`) and for each size (`time/npdp-l.pdf`, `time/npdp-xl.pdf`). It needs matplotlib, which the dev shell provides.
 
 ```bash
 scripts/article/plots.py all                              # everything
@@ -157,6 +158,7 @@ scripts/article/plots.py tuning-curve --pluto-min-tile 8 -o export/min-tile-8
 | `time` | time of the best correct configuration: Pesto and Pluto under each schedule |
 | `speedup` | time of Pluto / time of Pesto for each schedule, above 1 when Pesto is faster |
 | `balance` | average / maximum of the points (volume) and busy time of the threads, from [loadbalance.py](LoadBalance.md) |
+| `balance-box` | busy time of each thread in seconds: quartiles, and whiskers at the fastest and the slowest thread. One file per size |
 | `tuning-curve` | share of the sweep's configurations at most X% slower than the best one, median over the benchmarks and sizes |
 | `tuning-bars` | the same share at 10%, for each benchmark |
 | `tuning-heatmap` | time over the first two tile parameters (best value of the others) |
@@ -180,6 +182,12 @@ To know when reading or captioning them:
 - In `balance`, a black tick gives the balance over every core when Pesto runs on fewer
   threads, and `*` marks runs with regions that are not counted. Stderr lists what was not
   measured, and what was measured on another configuration than the current best one.
+- `balance-box` has two sources, in separate files (`--box-source`). `time-*` is for the
+  article: the `thread_time` of the `time` variant of `loadbalance.py`. `likwid-*` is a
+  preview from the LIKWID regions, whose markers inflate the times, mostly those of codes
+  with many short regions. Both are totals over the run: an imbalance that alternates between
+  regions cancels out, unlike in `balance`. They only cover the parallel loops (`deriche`
+  spends most of its time elsewhere), and an idle core counts as 0.
 - Tuning: pruned and timed-out configurations count as not close to the best. The curves
   stop at 50% because sweeps prune from 1.5 times the wall time of the 20th best run. Pesto and Pluto
   sweep different spaces, both in size and in range (`DIV0` is only 64, 96 or 128 in the

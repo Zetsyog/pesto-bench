@@ -7,7 +7,7 @@
 
 Times come from results.py (best correct result of every run) and balances from the
 summaries of loadbalance.py, so that the figures show the numbers of the spreadsheets.
-Each figure comes with a .csv of the plotted values. What has no value is drawn as a
+Each figure has its folder, with the plotted values in data/*.csv. What has no value is drawn as a
 marker that says why. See doc/Experiments.md, section "Figures".
 """
 
@@ -45,6 +45,8 @@ SEQUENTIAL = "not parallelized"  # correct, but the tool found no parallel loop
 FULL_WIDTH, COLUMN_WIDTH = 7.0, 3.33  # inches, two-column LaTeX
 NEAR_BEST = 10  # tuning-bars: % above the best time
 MAX_ABOVE = 50  # %; sweeps prune runs from 1.5x the wall time of the 20th best one
+BOX_COLUMNS = {"polybench": 7}  # balance-box: kernels per line (default 5)
+BOX_SOURCES = ("likwid", "time")
 HEATMAP_BENCHES = ("syr2k", "jacobi-2d", "nw")
 
 # One colour per version in every figure, of increasing lightness (greyscale print)
@@ -187,8 +189,8 @@ class Balance:
     stale: bool = False  # measured on another configuration than the current best one
 
 
-def balances(panel: Panel, versions: list[str], summaries: list[dict], config: dict) -> dict:
-    """(bench, version) -> Balance."""
+def summaries_of(panel: Panel, summaries: list[dict], config: dict) -> dict[tuple[str, str], dict]:
+    """(bench, version) -> loadbalance.py summary."""
     by_key = {}
     for s in summaries:
         e = s["entry"]
@@ -196,6 +198,12 @@ def balances(panel: Panel, versions: list[str], summaries: list[dict], config: d
         if exp and e["suite"] == panel.suite and e["size"] == panel.size:
             if exp["tool"] == "pluto" or is_pesto(e["experiment"], exp):
                 by_key[e["bench"], e["schedule"] or PESTO] = s
+    return by_key
+
+
+def balances(panel: Panel, versions: list[str], summaries: list[dict], config: dict) -> dict:
+    """(bench, version) -> Balance."""
+    by_key = summaries_of(panel, summaries, config)
     out = {}
     for b in panel.benches:
         for v in versions:
@@ -218,6 +226,46 @@ def balances(panel: Panel, versions: list[str], summaries: list[dict], config: d
                 s["entry"].get("params") != cell.params,
             )
     return out
+
+
+def likwid_thread_times(path: Path) -> Optional[list[float]]:
+    """Busy time of each core over the loop nests of a likwid-regions_CLOCK.csv. The markers
+    stop before the barriers, but they inflate the time of short regions."""
+    try:
+        regions = lb.likwid_csv.parse(path.read_text(encoding="utf-8")).values()
+    except OSError:
+        return None
+    total: dict[int, float] = {}
+    for region in regions:
+        for name in lb.likwid_csv.RUNTIME_LABELS:
+            if name in region.raw:
+                for cpu, t in zip(region.cpus, region.raw[name]):
+                    total[cpu] = total.get(cpu, 0.0) + (t or 0.0)
+                break
+    return list(total.values()) if any(total.values()) else None
+
+
+def thread_times(panel: Panel, versions: list[str], summaries: list[dict], config: dict,
+                 source: str, root: Path) -> dict[tuple[str, str], list[float]]:
+    """(bench, version) -> busy time of every core in seconds, 0 for an idle one."""
+    out = {}
+    for (bench, version), s in summaries_of(panel, summaries, config).items():
+        cell = panel.cells.get((bench, version))
+        if version not in versions or cell is None or cell.status != OK or cell.sequential:
+            continue
+        if source == "time":
+            times = ((s.get("variants") or {}).get("time") or {}).get("thread_time")
+        else:
+            times = likwid_thread_times(lb.entry_dir(root, s["date"], s["entry"]) / "likwid-regions_CLOCK.csv")
+        if times and any(times):
+            out[bench, version] = times
+    return out
+
+
+def box_stats(times: list[float]) -> dict[str, float]:
+    """Quartiles; the whiskers are the fastest and the slowest thread."""
+    q1, med, q3 = statistics.quantiles(times, n=4, method="inclusive") if len(times) > 1 else times * 3
+    return {"whislo": min(times), "q1": q1, "med": med, "q3": q3, "whishi": max(times)}
 
 
 @dataclass
@@ -327,16 +375,16 @@ class Figures:
         return [v for v in panel.versions
                 if v == PESTO or not self.args.schedule or v in self.args.schedule]
 
-    def save(self, fig: Any, name: str, header: list[str], rows: list[list]) -> None:
-        """Write the figure and its values."""
-        out = self.args.output_dir
-        out.mkdir(parents=True, exist_ok=True)
+    def save(self, fig: Any, kind: str, name: str, header: list[str], rows: list[list]) -> None:
+        """Write <kind>/<name>.pdf and its values, <kind>/data/<name>.csv."""
+        out = self.args.output_dir / kind
+        (out / "data").mkdir(parents=True, exist_ok=True)
         path = out / f"{name}.{self.args.format}"
         # no date in the file: the same data gives the same PDF
         meta = {"CreationDate": None} if self.args.format == "pdf" else None
         fig.savefig(path, dpi=300, metadata=meta)
         self.plt.close(fig)
-        with (out / f"{name}.csv").open("w", newline="", encoding="utf-8") as f:
+        with (out / "data" / f"{name}.csv").open("w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f, lineterminator="\n")
             writer.writerow(header)
             writer.writerows(["" if v is None else v for v in row] for row in rows)
@@ -444,7 +492,7 @@ class Figures:
             extra = [(Line2D([], [], ls="", marker="d", ms=3, color=INK, mew=0),
                       f"std. dev. > {self.args.noise:g}%")] if noisy else []
             self.legend(fig, versions, statuses, extra)
-            self.save(fig, f"time-{name}",
+            self.save(fig, "time", name,
                       ["suite", "size", "bench", "version", "status", "time_s", "stddev_pct", "params",
                        "not_parallelized"],
                       rows)
@@ -506,7 +554,7 @@ class Figures:
                 ax.set_ylabel("Speedup of Pesto")
             self.legend(fig, schedules, [], bars="vs Pluto {}", extra=self.failure_handles(
                 pluto_status, pesto_status))
-            self.save(fig, f"speedup-{name}",
+            self.save(fig, "speedup", name,
                       ["suite", "size", "bench", "pluto_schedule", "speedup", "pesto_status", "pluto_status",
                        "pluto_not_parallelized"],
                       rows)
@@ -581,17 +629,76 @@ class Figures:
                 extra.append((Line2D([], [], ls="", marker="$*$", ms=3.5, color=INK, mew=0),
                               "some regions not counted"))
             self.legend(fig, versions, statuses, extra)
-            self.save(fig, f"balance-{name}",
+            self.save(fig, "balance", name,
                       ["suite", "size", "bench", "version", "status", "balance_volume", "balance_time",
                        "util_volume", "util_time", "uncounted_regions", "other_configuration"], rows)
+
+    def balance_box(self) -> None:
+        """Busy time of every thread, one small panel per kernel."""
+        summaries = lb.scan_summaries(self.args.loadbalance_dir, [])
+        for source in self.args.box_source or BOX_SOURCES:
+            for p in self.panels:
+                versions = self.versions(p)
+                data = thread_times(p, versions, summaries, self.config, source, self.args.loadbalance_dir)
+                if not data:
+                    warn(f"balance-box {source} {p.suite} {p.size}: no data"
+                         + (", run loadbalance.py run --variants time --skip-done" if source == "time" else ""))
+                    continue
+                self.boxes(source, p, versions, data)
+
+    def boxes(self, source: str, p: Panel, versions: list[str], data: dict) -> None:
+        """One balance-box file."""
+        # pylint: disable=too-many-locals
+        benches = [b for b in p.benches if any((b, v) in data for v in versions)]
+        left_out = [b for b in p.benches if b not in benches]
+        if left_out:
+            warn(f"balance-box {source} {p.suite} {p.size}: no data for " + ", ".join(left_out))
+        cols = min(BOX_COLUMNS.get(p.suite, 5), len(benches))
+        lines = math.ceil(len(benches) / cols)
+        fig, axes = self.subplots(lines, 0.45 + 1.15 * lines, cols=cols)
+        flat, rows, statuses = list(axes.flat), [], []
+        for ax in flat[len(benches):]:
+            ax.set_axis_off()
+        for ax, b in zip(flat, benches):
+            top = max(max(data[b, v]) for v in versions if (b, v) in data)
+            unit, scale = ("s", 1) if top >= 0.1 else ("ms", 1e3)
+            for x, v in enumerate(versions):
+                cell = p.cells[b, v]
+                if (b, v) not in data:
+                    status = SEQUENTIAL if cell.sequential else MISSING if cell.status == OK else cell.status
+                    statuses.append(status)
+                    self.marker(ax, x, status, v, y=0.07)
+                    rows.append([p.suite, p.size, b, v, status] + [None] * 7)
+                    continue
+                stats = box_stats(data[b, v])
+                rows.append([p.suite, p.size, b, v, OK, *stats.values(), statistics.fmean(data[b, v]),
+                             len(data[b, v])])
+                color = COLORS.get(v, OTHER_COLOR)
+                line = {"color": color, "lw": 0.9}
+                ax.bxp([{k: t * scale for k, t in stats.items()}], positions=[x], widths=0.55,
+                       showfliers=False, patch_artist=True, whiskerprops=line, capprops=line,
+                       boxprops={"facecolor": color, "edgecolor": color, "lw": 0.9, "alpha": 0.45},
+                       medianprops={"color": INK, "lw": 1.1})
+            ax.set_xlim(-0.6, len(versions) - 0.4)
+            ax.set_ylim(0, top * scale * 1.06)
+            ax.set_xticks([])
+            ax.yaxis.set_major_locator(self.plt.MaxNLocator(4))
+            ax.tick_params(axis="y", labelsize=6, pad=2)
+            ax.grid(axis="y")
+            ax.set_title(f"{b} ({unit})", fontsize=7)
+        fig.supylabel("Busy time of the threads", fontsize=7)
+        self.legend(fig, versions, statuses)
+        self.save(fig, "balance-box", f"{source}-{p.suite}-{p.size}",
+                  ["suite", "size", "bench", "version", "status", "min_s", "q1_s", "median_s", "q3_s",
+                   "max_s", "mean_s", "n_cores"], rows)
 
     def tuning_curve(self) -> None:
         """Share of the configurations close to the best one, median over the benchmarks."""
         suites = self.suites()
-        self.curves("tuning-curve", suites)
+        self.curves("all", suites)
         for suite, panels in suites.items():
             for p in panels if len(panels) > 1 else []:
-                self.curves(f"tuning-curve-{suite}-{p.size}", {suite: [p]}, f", {p.size}")
+                self.curves(f"{suite}-{p.size}", {suite: [p]}, f", {p.size}")
 
     def curves(self, name: str, suites: dict[str, list[Panel]], size: str = "") -> None:
         """One tuning-curve file: a column per suite."""
@@ -616,7 +723,7 @@ class Figures:
             ax.set_xlabel("Slowdown vs best (%)")
         axes[0, 0].set_ylabel("Configurations (%)")
         self.curve_legend(fig, self.versions(self.panels[0]))
-        self.save(fig, name, ["suite", "version", "n_cases", "within_pct", "median_share_pct"], rows)
+        self.save(fig, "tuning-curve", name, ["suite", "version", "n_cases", "within_pct", "median_share_pct"], rows)
 
     @staticmethod
     def curve_legend(fig: Any, versions: list[str]) -> None:
@@ -656,7 +763,7 @@ class Figures:
                 ax.set_title(p.size, loc="left", fontweight="bold")
                 ax.set_ylabel(f"Within {NEAR_BEST}% of best\n(% of configurations)")
             self.legend(fig, versions, statuses)
-            self.save(fig, f"tuning-bars-{name}",
+            self.save(fig, "tuning-bars", name,
                       ["suite", "size", "bench", "version", "status", f"within_{NEAR_BEST}pct_share",
                        "n_configurations"], rows)
 
@@ -721,7 +828,7 @@ class Figures:
         fig.legend(handles=[Patch(facecolor="#efefef", edgecolor="#bbbbbb", hatch="////",
                                   label="every configuration stopped as too slow")],
                    loc="outside upper center", frameon=False, borderaxespad=0.2)
-        self.save(fig, f"tuning-heatmap-{name}",
+        self.save(fig, "tuning-heatmap", name,
                   ["suite", "size", "bench", "version", "param_1", "param_2", "time_over_best"], rows)
 
 
@@ -734,6 +841,7 @@ FIGURES = {
     "time": Figures.time,
     "speedup": Figures.speedup,
     "balance": Figures.balance,
+    "balance-box": Figures.balance_box,
     "tuning-curve": Figures.tuning_curve,
     "tuning-bars": Figures.tuning_bars,
     "tuning-heatmap": Figures.tuning_heatmap,
@@ -758,6 +866,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("--since", default=SINCE, help="only date directories >= SINCE (default %(default)s)")
     ap.add_argument("--noise", type=float, default=5.0, metavar="PCT",
                     help="time: mark results whose stddev is above PCT%% (default 5)")
+    ap.add_argument("--box-source", action="append", choices=BOX_SOURCES, default=[],
+                    help="balance-box: time of the threads from the LIKWID regions (inflated by the "
+                    "markers) or from the 'time' variant of loadbalance.py (default: both)")
     ap.add_argument("--pluto-min-tile", type=int, default=0, metavar="N",
                     help="tuning-curve and tuning-bars: ignore Pluto's configurations with a tile "
                     "size below N")
