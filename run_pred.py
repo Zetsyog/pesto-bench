@@ -55,7 +55,6 @@ BENCHMARKS = [
     "linear-algebra/solvers/ludcmp",
     "linear-algebra/solvers/trisolv",
     "medley/deriche",
-    "medley/floyd-warshall",
     "medley/nussinov",
     "stencils/adi",
     "stencils/fdtd-2d",

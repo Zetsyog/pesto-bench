@@ -402,6 +402,14 @@ class ResultsTest(unittest.TestCase):  # pylint: disable=too-many-public-methods
         self.assertAlmostEqual(mean[7][0], 4.0)
         self.assertNotIn("H5", mean[7][1])
 
+    def test_benchmarks_removed_from_the_config_are_ignored(self):
+        self.write("2026-01-01", "pb-pluto", "gemm", time=1.0, schedule="static")
+        self.write("2026-01-01", "pb-pluto", "removed", time=1.0, schedule="static")
+        self.write("2026-01-01", "pb-unknown", "removed", time=1.0)
+        config = res.article.load_config(self.config)
+        self.assertEqual([(r.experiment, r.bench) for r in res.scan(self.results, config)],
+                         [("pb-pluto", "gemm"), ("pb-unknown", "removed")])
+
     def test_run_since(self):
         old = self.write("2026-01-01", "pb-pesto", "gemm", time=1.0)
         new = self.write("2026-01-05", "pb-pesto", "gemm", time=2.0)

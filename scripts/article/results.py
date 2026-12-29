@@ -208,13 +208,17 @@ def load_result(path: Path, root: Path, known: list[str]) -> Result:
 
 
 def scan(root: Path, config: dict) -> list[Result]:
-    """Every result under root/<date>/<suite>/<size>/<experiment>/."""
+    """Every result under root/<date>/<suite>/<size>/<experiment>/, except those of the
+    benchmarks that were removed from their experiment in the config."""
     known = known_schedules(config)
     experiments = config.get("experiment", {})
     results = []
     for path in sorted(root.glob("*/*/*/*/*.json")):
         r = load_result(path, root, known)
         if r.experiment in experiments:
+            listed = {b.rstrip("/").split("/")[-1] for b in experiments[r.experiment]["benchmarks"]}
+            if r.bench not in listed:
+                continue
             r.tool = experiments[r.experiment]["tool"]
         elif not r.tool:
             r.tool = "pluto" if "pluto" in r.experiment else "pesto"

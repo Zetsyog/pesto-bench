@@ -227,7 +227,6 @@ benchmarks = [
     "linear-algebra/solvers/lu",
     "linear-algebra/solvers/trisolv",
     "medley/deriche",
-    "medley/floyd-warshall",
     "medley/nussinov",
     "stencils/fdtd-2d",
     "stencils/heat-3d",
