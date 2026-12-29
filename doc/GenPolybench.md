@@ -18,6 +18,7 @@ stops at the first one that fails. Remove the outputs with
   - [Setup](#setup)
   - [Algebraic tiling (`<bench>.pesto.c`)](#algebraic-tiling-benchpestoc)
   - [Hybrid tiling (`<bench>.hybrid.c`)](#hybrid-tiling-benchhybridc)
+  - [Algebraic tiling with a rectangular innermost loop (`<bench>.ldr.c`)](#algebraic-tiling-with-a-rectangular-innermost-loop-benchldrc)
   - [Trapezoidal tiling (`<bench>.tpz.c`)](#trapezoidal-tiling-benchtpzc)
 
 ## Setup
@@ -60,6 +61,24 @@ for b in datamining/correlation datamining/covariance \
          linear-algebra/solvers/gramschmidt \
          medley/{deriche,nussinov}; do
     gen default-hybrid.json hybrid "$b/$(basename "$b").c"
+done
+```
+
+## Algebraic tiling with a rectangular innermost loop (`<bench>.ldr.c`)
+
+Pesto's `last-dim-rect` tiling type: algebraic tiling, except the innermost loop of
+each nest, which gets rectangular tiles. Where that loop is tiled by a parallel loop,
+Pesto warns and keeps algebraic tiling. This happens in some nests of several
+benchmarks, and in all of `doitgen`, which is therefore not generated. These are the
+sources finetuned by the `polybench-pesto-last-dim-rect` experiment.
+
+```bash
+for b in datamining/correlation datamining/covariance \
+         linear-algebra/blas/{gemm,gemver,gesummv,syr2k,syrk,trmm} \
+         linear-algebra/kernels/{2mm,3mm,atax,bicg,mvt} \
+         linear-algebra/solvers/gramschmidt \
+         medley/deriche; do
+    gen default-last-dim-rect.json ldr "$b/$(basename "$b").c"
 done
 ```
 

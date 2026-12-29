@@ -133,6 +133,41 @@ params_3d = { DIV2 = "[2,256,pow2]" }
 [experiment.polybench-pesto-atiling.bench.deriche]
 params = { DIV2 = "" }
 
+# algebraic tiling, except the innermost loop of each nest, which is tiled with
+# rectangular tiles (Pesto's last-dim-rect). The level of that loop depends on the
+# nest, so the same DIVk can be a tile size in one nest and a tile count in
+# another: DIV1 and DIV2 cover the ranges of both.
+# No doitgen: its innermost tile loop is parallel, so Pesto falls back to algebraic
+# tiling and generates the same code as for polybench-pesto-atiling.
+[experiment.polybench-pesto-last-dim-rect]
+suite = "polybench"
+tool = "pesto"
+source = "{bench}.ldr.c"
+timeout = 10
+benchmarks = [
+    "datamining/correlation",
+    "datamining/covariance",
+    "linear-algebra/blas/gemm",
+    "linear-algebra/blas/gemver",
+    "linear-algebra/blas/gesummv",
+    "linear-algebra/blas/syr2k",
+    "linear-algebra/blas/syrk",
+    "linear-algebra/blas/trmm",
+    "linear-algebra/kernels/2mm",
+    "linear-algebra/kernels/3mm",
+    "linear-algebra/kernels/atax",
+    "linear-algebra/kernels/bicg",
+    "linear-algebra/kernels/mvt",
+    "linear-algebra/solvers/gramschmidt",
+    "medley/deriche",
+]
+params = { DIV0 = "{64,96,128}", DIV1 = "[2,512,pow2]" }
+params_3d = { DIV2 = "[2,512,pow2]" }
+
+# deriche: only DIV0 and DIV1 appear in the generated code
+[experiment.polybench-pesto-last-dim-rect.bench.deriche]
+params = { DIV2 = "" }
+
 [experiment.polybench-pesto-tpz]
 suite = "polybench"
 tool = "pesto"

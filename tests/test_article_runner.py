@@ -105,6 +105,16 @@ class RealConfigTest(unittest.TestCase):
         deriche = self.one(experiments=["polybench-pesto-atiling"], benches=["deriche"], sizes=["xl"])
         self.assertNotIn("DIV2", params(deriche.argv))
 
+    def test_polybench_pesto_last_dim_rect_command(self):
+        exp = "polybench-pesto-last-dim-rect"
+        r = self.one(experiments=[exp], benches=["gemm"], sizes=["xl2"])
+        self.assertEqual(r.argv[3], "/pb/linear-algebra/blas/gemm/gemm.ldr.c")
+        self.assertEqual(params(r.argv), {"DIV0": "{64,96,128}", "DIV1": "[2,512,pow2]", "DIV2": "[2,512,pow2]"})
+        self.assertNotIn("--force-omp-schedule", r.argv)
+        for bench in ("atax", "deriche"):
+            r = self.one(experiments=[exp], benches=[bench], sizes=["xl"])
+            self.assertNotIn("DIV2", params(r.argv))
+
     def test_npdp_pesto_command(self):
         r = self.one(experiments=["npdp-pesto"], benches=["mcm"], sizes=["xl"])
         a = r.argv

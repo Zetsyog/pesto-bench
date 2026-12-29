@@ -96,6 +96,20 @@ for b in datamining/correlation datamining/covariance \
 done
 ```
 
+**`<bench>.ldr.c`**: the sources finetuned by the `polybench-pesto-last-dim-rect`
+experiment: algebraic tiling, except the innermost loop of each nest, which gets
+rectangular tiles.
+
+```bash
+for b in datamining/correlation datamining/covariance \
+         linear-algebra/blas/{gemm,gemver,gesummv,syr2k,syrk,trmm} \
+         linear-algebra/kernels/{2mm,3mm,atax,bicg,mvt} \
+         linear-algebra/solvers/gramschmidt \
+         medley/deriche; do
+    gen default-last-dim-rect.json ldr "$b/$(basename "$b").c"
+done
+```
+
 **`<bench>.tpz.c`**: the sources finetuned by the `polybench-pesto-tpz`
 experiment (trapezoidal tiling):
 
