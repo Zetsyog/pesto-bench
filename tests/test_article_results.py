@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -362,7 +363,7 @@ class ResultsTest(unittest.TestCase):  # pylint: disable=too-many-public-methods
         self.write("2026-01-01", "pb-pesto", "gemm", size="xl2", time=3.0)
         sheets = self.ods()
         self.assertEqual(list(sheets), ["pb xl", "pb xl2"])
-        top, sub, gemm, lu = sheets["pb xl"]
+        top, sub, gemm, lu, mean = sheets["pb xl"]
         self.assertEqual([c[0] for c in top if c[0]],
                          ["Pluto static", "Pluto guided, 4", "pb-pesto", "Best pesto",
                           "Speedup over pluto static", "Speedup over pluto guided, 4"])
@@ -381,13 +382,43 @@ class ResultsTest(unittest.TestCase):  # pylint: disable=too-many-public-methods
         self.assertEqual(lu[6][2].splitlines()[0], "no correct result")
         self.assertEqual(lu[8][0], "")  # no best pesto, no speedup
         self.assertEqual(lu[9][0], "")
+        self.assertEqual(mean[1][0], "Geometric mean")
+        self.assertEqual(mean[9][:2], (2.0, 'of:=IF(COUNT([.J3];[.J4])=0;"";GEOMEAN([.J3];[.J4]))'))
+
+    def test_ods_geomean_leaves_out_sequential_codes(self):
+        for bench, pluto in (("gemm", 2.0), ("heat-3d", 8.0), ("lu", 100.0)):
+            self.write("2026-01-01", "pb-pesto", bench, time=1.0)
+            self.write("2026-01-01", "pb-pluto", bench, time=pluto, schedule="static")
+        path = self.dir / "lb" / "2026-01-02" / "pb" / "xl" / "pb-pluto" / "lu_static" / "summary.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({
+            "entry": {"suite": "pb", "size": "xl", "experiment": "pb-pluto", "bench": "lu",
+                      "schedule": "static", "tool": "pluto"},
+            "variants": {"volume": {"error": "StepAwkLoadBalance: " + res.NO_PARALLEL_LOOP}},
+        }))
+        _, _, gemm, heat, lu, mean = self.ods("--loadbalance-dir", str(self.dir / "lb"))["pb xl"]
+        self.assertEqual([r[7][0] for r in (gemm, heat, lu)], [2.0, 8.0, 100.0])
+        self.assertIn("sequential", lu[2][2])
+        self.assertAlmostEqual(mean[7][0], 4.0)
+        self.assertNotIn("H5", mean[7][1])
+
+    def test_run_since(self):
+        old = self.write("2026-01-01", "pb-pesto", "gemm", time=1.0)
+        new = self.write("2026-01-05", "pb-pesto", "gemm", time=2.0)
+        runs = [res.load_result(p, self.results, []) for p in (old, new)]
+        best = lambda rs, policy="best": [e.chosen.time for e in res.build_entries(rs, policy, False)]  # noqa: E731
+        self.assertEqual(best(runs), [1.0])
+        with unittest.mock.patch.dict(res.RUN_SINCE, {("pb", "xl", "pb-pesto", "gemm"): "2026-01-05"}):
+            self.assertEqual(best(runs), [2.0])
+            self.assertEqual(best(runs[:1]), [1.0])  # nothing else, e.g. --date 2026-01-01
+            self.assertEqual(best(runs, "all"), [1.0, 2.0])
 
     def test_ods_timeout_gives_no_speedup(self):
         self.write("2026-01-01", "pb-pluto", "gemm", schedule="static", timeouts=4, timeout=10)
         self.write("2026-01-01", "pb-pesto", "gemm", time=2.0)
         self.write("2026-01-01", "pb-pluto", "lu", schedule="static", time=2.0)
         self.write("2026-01-01", "pb-pesto", "lu", timeouts=4, timeout=7)
-        _, _, gemm, lu = self.ods()["pb xl"]
+        _, _, gemm, lu, _ = self.ods()["pb xl"]
         # category, bench, pluto (time, size), pesto (time, size), best pesto, speedup
         self.assertEqual([gemm[i][0] for i in (2, 4, 6, 7)], [">10 s", 2.0, 2.0, ""])
         self.assertEqual([lu[i][0] for i in (2, 4, 6, 7)], [2.0, ">7 s", "", ""])
@@ -405,7 +436,7 @@ class ResultsTest(unittest.TestCase):  # pylint: disable=too-many-public-methods
         tables = list(root.iter(f"{{{ODS_NS['table']}}}table"))
         self.assertEqual(len(tables), 2)
         for index, table in enumerate(tables):
-            _, _, gemm = list(table.iter(f"{{{ODS_NS['table']}}}table-row"))
+            _, _, gemm, _ = list(table.iter(f"{{{ODS_NS['table']}}}table-row"))
             self.assertEqual(list(gemm)[-1].get(style_attr), f"speedup{index}")
         # LibreOffice applies a style's conditions only on the sheet of their base cell
         maps = {(m.get(f"{{{STYLE_NS}}}condition"), m.get(f"{{{STYLE_NS}}}apply-style-name"),

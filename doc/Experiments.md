@@ -87,12 +87,15 @@ scripts/article/results.py --pick all -b gemm      # every result of gemm, oldes
 scripts/article/results.py --view long --params    # one line per run, with its parameters
 scripts/article/results.py --format csv > best.csv # for the spreadsheet
 scripts/article/results.py --format ods -o results/article/data_article.generated.ods
+# the numbers of the figures (see Figures)
+scripts/article/results.py --since 2026-12-14 --format ods -o data_article.best.generated.ods --force
 ```
 
 `--format ods -o FILE` writes a spreadsheet, one sheet per suite and size, laid out like the
 "64 threads" sheet of `data_article.ods`: a row per benchmark (Category, Benchmark), Time and
 Best Tile Size (parameters joined by `,`) per experiment and Pluto schedule, then `Best pesto`
-and the speedup over each Pluto schedule, as formulas. Speedups show two decimals and are
+and the speedup over each Pluto schedule, as formulas, with their geometric means in the last
+row. Speedups show two decimals and are
 conditionally formatted: green above 1, red below 1. A run where every configuration timed
 out shows its timeout as text (`>10 s`), without speedup; the timeout applies to the whole
 program, initialization included, not only to the kernel. Markers, stddev, date and failure reasons are cell comments.
@@ -104,7 +107,7 @@ When a run (suite, size, experiment, benchmark, schedule) has results on several
 
 | `--pick` | result shown |
 |---|---|
-| `best` (default) | the fastest |
+| `best` (default) | the fastest, among the dates that `RUN_SINCE` (in the script) allows for the run |
 | `latest` | the most recent complete one (date directory, then file time); an interrupted one if there is no other |
 | `median` | the one with the median time: not one lucky or noisy run |
 | `all` | every result (long view) |
@@ -129,7 +132,8 @@ A run without a correct result shows why instead of a time: `no correct result`,
 
 Markers: `*` interrupted run, `!` stddev above `--noise`, `~` the results of the run were
 not all made with the same finetune options (e.g. another timeout or compiler), so they are
-not quite comparable.
+not quite comparable, `s` sequential code: Pluto found no parallel loop, as seen by
+`loadbalance.py` (`mcc`), so the run is left out of the geometric means.
 
 ## Figures
 
@@ -157,8 +161,8 @@ scripts/article/plots.py tuning-curve --pluto-min-tile 8 -o export/min-tile-8
 "Pesto" is `polybench-pesto-hybrid` or `polybench-pesto-tpz`, whichever has the benchmark,
 and `npdp-pesto` (`PESTO_EXPERIMENTS` in the script); the ablations (`-atiling`,
 `-last-dim-rect`) are left out. Only date directories from
-2026-12-14 on are read (`--since`), or from a later date for the runs of `RUN_SINCE` in the
-script (`trisolv` xl2). `-s -b -z --schedule` filter as above; `balance` and
+2026-12-14 on are read (`--since`), or from a later date for the runs of `RUN_SINCE` in
+`results.py` (`trisolv` xl2). `-s -b -z --schedule` filter as above; `balance` and
 `tuning-heatmap` compare with Pluto `static` unless `--schedule` is given.
 
 To know when reading or captioning them:

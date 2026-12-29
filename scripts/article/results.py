@@ -50,10 +50,18 @@ STATUS_LABELS = {
     "unreadable": "unreadable",
 }
 PROTECTED_OUTPUT = "data_article.ods"  # the hand-maintained spreadsheet: never written
+DEFAULT_LOADBALANCE = article.ROOT / "results" / "loadbalance"  # summaries of loadbalance.py
+NO_PARALLEL_LOOP = "no '#pragma omp parallel for' region found"  # tools/loadbalance
+# Runs whose older results are not comparable: (suite, size, experiment, bench) -> since
+RUN_SINCE = {
+    # faster on 2026-12-15, but with older sources, and the balance is that of 2026-12-28
+    ("polybench", "xl2", "polybench-pesto-tpz", "trisolv"): "2026-12-28",
+}
 LEGEND = {
     "*": "interrupted run (partial results)",
     "!": "stddev above the --noise threshold",
     "~": "the results of this run were not all made with the same options",
+    "s": "sequential: Pluto found no parallel loop, not in the geometric means",
 }
 
 
@@ -243,6 +251,7 @@ class Entry:
     incorrect: Optional[Result] = None
     mixed: bool = False  # the runs' options differ
     collapsed: bool = False  # best of several schedules
+    sequential: bool = False  # correct, but Pluto found no parallel loop
 
     @property
     def latest(self) -> Result:
@@ -281,6 +290,8 @@ def build_entries(results: list[Result], policy: str, complete_only: bool) -> li
         groups.setdefault(r.key, []).append(r)
     entries = []
     for key, runs in groups.items():
+        if policy != "all":  # older results only if there is nothing else (--date, --until)
+            runs = [r for r in runs if r.date >= RUN_SINCE.get(key[:4], "")] or runs
         mixed = len({r.fingerprint for r in runs if r.fingerprint}) > 1
         if policy == "all":
             for r in runs:
@@ -299,6 +310,29 @@ def build_entries(results: list[Result], policy: str, complete_only: bool) -> li
             mixed=mixed,
         ))
     return entries
+
+
+def sequential_runs(root: Path) -> set[tuple]:
+    """Keys of the Pluto runs whose code has no parallel loop, from the latest summaries
+    root/<date>/.../summary.json of loadbalance.py."""
+    latest: dict[tuple, bool] = {}
+    for path in sorted(root.glob("*/*/*/*/*/summary.json")):
+        try:
+            s = json.loads(path.read_text(encoding="utf-8"))
+            e = s["entry"]
+            key = (e["suite"], e["size"], e["experiment"], e["bench"], e["schedule"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        latest[key] = e.get("tool") == "pluto" and any(
+            NO_PARALLEL_LOOP in (v.get("error") or "") for v in (s.get("variants") or {}).values())
+    return {key for key, sequential in latest.items() if sequential}
+
+
+def mark_sequential(entries: list[Entry], root: Path) -> None:
+    """Set Entry.sequential."""
+    keys = sequential_runs(root)
+    for e in entries:
+        e.sequential = e.chosen is not None and e.key in keys
 
 
 def collapse_schedules(entries: list[Entry]) -> list[Entry]:
@@ -321,6 +355,7 @@ def collapse_schedules(entries: list[Entry]) -> list[Entry]:
             incorrect=min(incorrect, key=lambda r: r.incorrect_time) if incorrect else None,
             mixed=best.mixed,
             collapsed=True,
+            sequential=best.sequential,
         ))
     return out
 
@@ -385,6 +420,8 @@ def flags_of(e: Entry, noise: float) -> str:
         out += "!"
     if e.mixed:
         out += "~"
+    if e.sequential:
+        out += "s"
     return out
 
 
@@ -574,9 +611,26 @@ def ods_time_cells(e: Optional[Entry], noise: float) -> list:
     return [ods.Cell(f">{r.timeout} s" if timed_out else None, note="\n".join(notes)), ods.Cell()]
 
 
+def ods_geomean_row(rows: list, used: dict[int, list[int]], first: int) -> list:
+    """Geometric mean of each speedup column (from column first) over the rows used."""
+    row = [ods.Cell(), ods.Cell("Geometric mean")] + [ods.Cell() for _ in range(first - 2)]
+    for col, lines in enumerate(used.values(), first):
+        values = [rows[n][col].value for n in lines]
+        values = [v for v in values if isinstance(v, (int, float))]
+        refs = ";".join(ods.ref(col, n) for n in lines)
+        row.append(ods.Cell(
+            statistics.geometric_mean(values) if values else "", style="speedup",
+            formula=f'IF(COUNT({refs})=0;"";GEOMEAN({refs}))' if refs else None,
+            note=f"over {len(values)} benchmarks: those where both have a time and Pluto "
+            "found a parallel loop",
+        ))
+    return row
+
+
 def ods_sheets(entries: list[Entry], config: dict, order: Order, noise: float) -> list:
     """One sheet per suite and size: a row per benchmark, Time and Best Tile Size per
-    experiment (and schedule for Pluto), then Best pesto and the speedups as formulas."""
+    experiment (and schedule for Pluto), then Best pesto and the speedups as formulas, and
+    their geometric means."""
     sheets = []
     for suite in sorted({e.key[0] for e in entries}, key=lambda s: order("suite", s)):
         mine = [e for e in entries if e.key[0] == suite]
@@ -612,6 +666,7 @@ def ods_sheets(entries: list[Entry], config: dict, order: Order, noise: float) -
                         for i in pluto_cols]
                 sub += [ods.Cell(style="header") for _ in range(1 + len(pluto_cols))]
             rows = [top, sub]
+            parallel: dict[int, list[int]] = {i: [] for i in pluto_cols}  # rows of the means
             for bench in benches:
                 n = len(rows)
                 row = [ods.Cell(category.get(bench, suite)), ods.Cell(bench)]
@@ -630,11 +685,16 @@ def ods_sheets(entries: list[Entry], config: dict, order: Order, noise: float) -
                         p = ods.ref(time_col(i), n)
                         pv = row[time_col(i)].value
                         ok = isinstance(pv, (int, float)) and best != "" and best != 0
+                        entry = cells.get((bench, columns[i]))
+                        if not (entry and entry.sequential):
+                            parallel[i].append(n)
                         row.append(ods.Cell(
                             pv / best if ok else "", style="speedup",
                             formula=f'IF(AND(ISNUMBER({p});ISNUMBER({b});{b}<>0);{p}/{b};"")',
                         ))
                 rows.append(row)
+            if summary:
+                rows.append(ods_geomean_row(rows, parallel, 3 + 2 * len(columns)))
             sheets.append(ods.Sheet(ods.sheet_name(f"{suite} {size}"), rows))
     return sheets
 
@@ -672,6 +732,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("-c", "--config", type=Path, default=article.DEFAULT_CONFIG)
     ap.add_argument("--results-dir", type=Path,
                     help="results root (default: results_dir of the config)")
+    ap.add_argument("--loadbalance-dir", type=Path, default=DEFAULT_LOADBALANCE,
+                    help="summaries of loadbalance.py, which tell the sequential Pluto codes")
     ap.add_argument("-s", "--suite", action="append", default=[])
     ap.add_argument("-e", "--experiment", action="append", default=[])
     ap.add_argument("-b", "--bench", action="append", default=[], help="name or path")
@@ -746,6 +808,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     order = Order(config)
     entries = build_entries(results, args.pick, args.complete_only)
+    mark_sequential(entries, args.loadbalance_dir)
     if args.format == "ods":
         return write_ods_output(entries, config, order, args)
     if args.collapse_schedules:

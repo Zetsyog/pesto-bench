@@ -130,8 +130,8 @@ class PlotsTest(unittest.TestCase):
         path.parent.mkdir(parents=True)
         path.write_text(json.dumps({
             "entry": {"suite": "pb", "size": "xl", "experiment": "pb-pluto", "bench": "gemm",
-                      "schedule": "static", "params": {"T": 8}},
-            "variants": {"volume": {"error": "StepAwkLoadBalance: " + plots.NO_PARALLEL_LOOP}},
+                      "schedule": "static", "tool": "pluto", "params": {"T": 8}},
+            "variants": {"volume": {"error": "StepAwkLoadBalance: " + plots.res.NO_PARALLEL_LOOP}},
         }))
         p = self.panel()
         self.assertTrue(p.cells["gemm", "static"].sequential)
@@ -144,14 +144,14 @@ class PlotsTest(unittest.TestCase):
     def test_message_of_the_instrumentation(self):
         """The text that marks a code as not parallelized is the one of tools/loadbalance."""
         source = (ROOT / "tools" / "loadbalance" / "instrument.py").read_text(encoding="utf-8")
-        self.assertIn(plots.NO_PARALLEL_LOOP, source)
+        self.assertIn(plots.res.NO_PARALLEL_LOOP, source)
 
     def test_run_since(self):
         self.write("pb-pesto-hybrid", "gemm", 1.0, date="2026-12-20")
         self.write("pb-pesto-hybrid", "gemm", 2.0, date="2026-12-28")
         self.assertEqual(self.panel().cells["gemm", "pesto"].time, 1.0)
         with unittest.mock.patch.dict(
-                plots.RUN_SINCE, {("pb", "xl", "pb-pesto-hybrid", "gemm"): "2026-12-28"}):
+                plots.res.RUN_SINCE, {("pb", "xl", "pb-pesto-hybrid", "gemm"): "2026-12-28"}):
             self.assertEqual(self.panel().cells["gemm", "pesto"].time, 2.0)
 
     def test_one_file_per_size_and_one_for_all(self):

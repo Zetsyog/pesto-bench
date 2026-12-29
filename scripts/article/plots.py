@@ -34,11 +34,6 @@ res = lb.results  # scripts/article/results.py
 article = res.article  # scripts/article/run.py
 
 SINCE = "2026-12-14"  # older runs used older Pesto sources
-# Runs whose older results are not comparable: (suite, size, experiment, bench) -> since
-RUN_SINCE = {
-    # faster on 2026-12-15, but with older sources, and the balance is that of 2026-12-28
-    ("polybench", "xl2", "polybench-pesto-tpz", "trisolv"): "2026-12-28",
-}
 DEFAULT_OUT = article.ROOT / "export" / "article"
 PESTO = "pesto"
 # Experiments drawn as "Pesto". The others (atiling, last-dim-rect...) are ablations: left out
@@ -46,7 +41,6 @@ PESTO_EXPERIMENTS = ("-pesto", "-pesto-hybrid", "-pesto-tpz")
 
 OK, TIMEOUT, FAILED, MISSING = "ok", "timeout", "no correct result", "not measured"
 SEQUENTIAL = "not parallelized"  # correct, but the tool found no parallel loop
-NO_PARALLEL_LOOP = "no '#pragma omp parallel for' region found"  # tools/loadbalance
 
 FULL_WIDTH, COLUMN_WIDTH = 7.0, 3.33  # inches, two-column LaTeX
 NEAR_BEST = 10  # tuning-bars: % above the best time
@@ -98,26 +92,11 @@ def cell_of(entry: Any) -> Cell:
     """Cell of a results.py entry."""
     r = entry.chosen
     if r is not None:
-        return Cell(OK, r.time, r.stddev_pct, r.params, r.path, r.timeout)
+        return Cell(OK, r.time, r.stddev_pct, r.params, r.path, r.timeout, entry.sequential)
     status = {"all-timeout": TIMEOUT, "interrupted": MISSING, "unreadable": MISSING}.get(
         entry.latest.status, FAILED
     )
     return Cell(status, path=entry.latest.path, timeout=entry.latest.timeout)
-
-
-def sequential_runs(summaries: list[dict]) -> set[tuple]:
-    """(suite, size, bench, schedule) of the Pluto codes without a parallel loop."""
-    return {
-        (e["suite"], e["size"], e["bench"], e["schedule"])
-        for s in summaries for e in [s["entry"]]
-        if e["schedule"] and any(
-            NO_PARALLEL_LOOP in (v.get("error") or "") for v in (s.get("variants") or {}).values())
-    }
-
-
-def recent_enough(r: Any) -> bool:
-    """False for the results that RUN_SINCE rules out."""
-    return r.date >= RUN_SINCE.get((r.suite, r.size, r.experiment, r.bench), "")
 
 
 def load_panels(config: dict, args: argparse.Namespace) -> list[Panel]:
@@ -132,9 +111,9 @@ def load_panels(config: dict, args: argparse.Namespace) -> list[Panel]:
     experiments = config.get("experiment", {})
     found: dict[tuple, Cell] = {}
     entries = res.build_entries(
-        [r for r in res.scan(root, config) if res.selected(r, ns) and recent_enough(r)],
-        "best", False
+        [r for r in res.scan(root, config) if res.selected(r, ns)], "best", False
     )
+    res.mark_sequential(entries, args.loadbalance_dir)
     for e in entries:
         suite, size, experiment, bench, schedule = e.key
         if experiment not in experiments:
@@ -149,9 +128,6 @@ def load_panels(config: dict, args: argparse.Namespace) -> list[Panel]:
         old = found.get(key)
         if old is None or (cell.time or math.inf) < (old.time or math.inf):
             found[key] = cell
-    for key in sequential_runs(lb.scan_summaries(args.loadbalance_dir, [])):
-        if key in found:
-            found[key].sequential = found[key].status == OK
 
     order = res.Order(config)
     wanted = {b.rstrip("/").split("/")[-1] for b in args.bench}
