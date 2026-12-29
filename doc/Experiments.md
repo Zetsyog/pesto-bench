@@ -131,6 +131,50 @@ Markers: `*` interrupted run, `!` stddev above `--noise`, `~` the results of the
 not all made with the same finetune options (e.g. another timeout or compiler), so they are
 not quite comparable.
 
+## Figures
+
+`scripts/article/plots.py` draws the figures of the article (vector PDF, sized for a
+two-column page) into `export/article/`, each with a `.csv` of the plotted values. Run it
+again after syncing new results. It needs matplotlib, which the dev shell provides.
+
+```bash
+scripts/article/plots.py all                              # everything
+scripts/article/plots.py time speedup -s npdp             # some figures of one suite
+scripts/article/plots.py tuning-heatmap -b gemm -b lu     # other kernels
+scripts/article/plots.py tuning-curve --pluto-min-tile 8 -o export/min-tile-8
+```
+
+| figure | content |
+|---|---|
+| `time` | time of the best correct configuration: Pesto and Pluto under each schedule |
+| `speedup` | time of Pluto / time of Pesto for each schedule, above 1 when Pesto is faster |
+| `balance` | average / maximum of the points (volume) and busy time of the threads, from [loadbalance.py](LoadBalance.md) |
+| `tuning-curve` | share of the sweep's configurations at most X% slower than the best one, median over the benchmarks and sizes |
+| `tuning-bars` | the same share at 10%, for each benchmark |
+| `tuning-heatmap` | time over the first two tile parameters (best value of the others) |
+
+"Pesto" is `polybench-pesto-hybrid` or `polybench-pesto-tpz`, whichever has the benchmark,
+and `npdp-pesto` (`PESTO_EXPERIMENTS` in the script); the ablations (`-atiling`,
+`-last-dim-rect`) are left out. Only date directories from
+2026-12-14 on are read (`--since`). `-s -b -z --schedule` filter as above; `balance` and
+`tuning-heatmap` compare with Pluto `static` unless `--schedule` is given.
+
+To know when reading or captioning them:
+
+- A version without a value has a marker instead of a bar: timeout, no correct result, or
+  not measured (no run, or load balance still to do). In `speedup`, Pluto's markers are at
+  the top and Pesto's at the bottom.
+- Geometric means only cover the benchmarks where both have a time; stderr lists the others.
+- In `balance`, a black tick gives the balance over every core when Pesto runs on fewer
+  threads, and `*` marks runs with regions that are not counted. Stderr lists what was not
+  measured, and what was measured on another configuration than the current best one.
+- Tuning: pruned and timed-out configurations count as not close to the best. The curves
+  stop at 50% because sweeps prune from 1.5 times the wall time of the 20th best run. Pesto and Pluto
+  sweep different spaces, both in size and in range (`DIV0` is only 64, 96 or 128 in the
+  hybrid experiment, Pluto's tiles start at 2), which weighs on the shares:
+  `--pluto-min-tile` drops Pluto's small tiles. Sweep configurations are timed but not
+  checked for correctness.
+
 ## The config
 
 ```toml

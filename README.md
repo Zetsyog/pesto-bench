@@ -39,7 +39,6 @@ NPDP_Bench commit) are at the top of `scripts/fetch_deps.sh`.
 | `scripts/load_env.sh` | `source scripts/load_env.sh env/<file>.env` exports an env file |
 | `tools/finetune/` | compiles, runs and finetunes parameters of a benchmark ([doc](doc/Finetune.md)); `-o results.json` / `-o results.csv` write machine-readable results ([format](doc/Finetune.md#outputs)) |
 | `tests/` | tests of `tools/finetune/`: `python3 -m unittest discover -s tests -v` |
-| `tools/gen_plot.py` | parses finetune logs and plots the results |
 | `tools/gen_likwid.py` | adds LIKWID markers to a source file |
 | `configuration_files/polybench/`, `configuration_files/NPDP/` | Pesto configuration files |
 | `scripts/sync_configs.sh` | syncs the handtuned NPDP/PolyBench configs from Pesto's tests (`pesto/test/regression/pipelines/handtuned/`); run by `fetch_deps.sh`. The `default-*` PolyBench configs are local-only |
@@ -47,7 +46,8 @@ NPDP_Bench commit) are at the top of `scripts/fetch_deps.sh`.
 | `patches/` | patches applied to Pluto when it is built, and to PolyBench when it is fetched |
 | `experiments/article.toml`, `scripts/article/run.py` | the article experiments: one config, one runner ([doc](doc/Experiments.md)) |
 | `scripts/article/loadbalance.py`, `tools/loadbalance/` | load-balance evaluation of the best configuration of each article run: instrumentation, LIKWID counters, report ([doc](doc/LoadBalance.md)) |
-| `polybench_data.json` | PolyBench dataset sizes and FLOP counts (used by `gen_plot.py`) |
+| `scripts/article/plots.py` | figures of the article: times, speedups, load balance, tuning ([doc](doc/Experiments.md#figures)) |
+| `polybench_data.json` | PolyBench dataset sizes and FLOP counts |
 
 ## PolyBench
 
@@ -215,12 +215,11 @@ machine.
 `scripts/article/run.py` writes to `results/article/...` (see above). The NPDP
 run scripts write finetune logs to `results/npdp_{pesto,pluto}/<date>/` and
 sources that give wrong results to `failure/...`, relative to the current
-directory. Plot finetune logs with:
+directory. Draw the figures of the article experiments with
+([doc](doc/Experiments.md#figures)):
 
 ```bash
-D=results/article/<date>/polybench/xl
-python3 tools/gen_plot.py $D/polybench-pesto-hybrid/*.log $D/polybench-pluto/*.log \
-    --pb-data polybench_data.json --pb-dataset EXTRALARGE -o plot.pdf
+scripts/article/plots.py all    # -> export/article/
 ```
 
 The shell run scripts take their thread count and placement from

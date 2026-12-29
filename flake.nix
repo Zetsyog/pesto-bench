@@ -24,7 +24,6 @@
           ps: with ps; [
             matplotlib
             pandas
-            seaborn
           ]
         );
 

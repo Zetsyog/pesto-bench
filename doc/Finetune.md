@@ -285,15 +285,10 @@ python3 tools/finetune/compare.py baseline.dump.gz output.dump.gz --rtol 1e-5 --
 The log goes to stderr and, with `--log-file`, is also appended to that file. Every line
 is `YYYY-MM-DD HH:MM:SS [LEVEL] finetune: message`.
 
-`tools/gen_plot.py` parses it and depends on:
-
-- the `Parsed options:` block, up to `Starting experiment...` (`Key: value` lines,
-  continuation lines indented, keys such as `Sources`, `Compiler version`,
-  `Compiler extra flags`, `Top N runs`, `Pluto`);
-- the line `Measuring performance of the best runs...`, followed by a header line and one
-  line per configuration: `<param values> <score> <trimmed mean> <stddev> <stddev %>`.
-
-Keep these unchanged, or update `gen_plot.py` at the same time.
+`tools/best_from_log.py` parses it: the `Parsed options:` block, up to
+`Starting experiment...`, and the sweep lines between `Starting finetuning...` and
+`Measuring performance of the best runs...`. Keep these unchanged, or update it at the
+same time.
 
 ### JSON (`-o results.json`)
 

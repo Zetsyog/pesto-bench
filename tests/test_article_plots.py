@@ -1,0 +1,183 @@
+"""scripts/article/plots.py: the values behind the figures (nothing is drawn)."""
+
+import contextlib
+import importlib.util
+import io
+import json
+import sys
+import tempfile
+import unittest
+
+from pathlib import Path
+
+from support import ROOT
+
+SCRIPT = ROOT / "scripts" / "article" / "plots.py"
+_spec = importlib.util.spec_from_file_location("article_plots", SCRIPT)
+plots = importlib.util.module_from_spec(_spec)
+sys.modules["article_plots"] = plots
+_spec.loader.exec_module(plots)
+
+CONFIG = """
+[defaults]
+results_dir = "{results}"
+
+[suite.pb]
+root = "/pb"
+pluto_schedules = ["static", "dynamic"]
+sizes.xl2 = {{}}
+sizes.xl = {{}}
+
+[experiment.pb-pesto-hybrid]
+suite = "pb"
+tool = "pesto"
+benchmarks = ["la/gemm", "la/lu"]
+
+[experiment.pb-pesto-atiling]
+suite = "pb"
+tool = "pesto"
+benchmarks = ["la/gemm"]
+
+[experiment.pb-pesto-tpz]
+suite = "pb"
+tool = "pesto"
+benchmarks = ["st/heat"]
+
+[experiment.pb-pluto]
+suite = "pb"
+tool = "pluto"
+benchmarks = ["la/gemm", "la/lu", "st/heat"]
+"""
+
+
+class PlotsTest(unittest.TestCase):
+    """A fake results tree."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()  # pylint: disable=consider-using-with
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        config = self.dir / "c.toml"
+        config.write_text(CONFIG.format(results=self.dir / "results"))
+        self.config = plots.article.load_config(config)
+
+    def write(self, exp, bench, time=None, *, schedule=None, date="2026-12-20", sweep=None, params=None):
+        """One finetune result of size xl; without time, every configuration timed out."""
+        params = params or {"T": 8}
+        stem = bench + (f"_{schedule}" if schedule else "")
+        path = self.dir / "results" / date / "pb" / "xl" / exp / f"{stem}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if sweep is None:
+            sweep = [(params, time)]
+        best = {"params": params, "trimmed_mean": time} if time else None
+        path.write_text(json.dumps({
+            "options": {"pluto": {"enabled": schedule is not None}, "force_omp_schedule": schedule,
+                        "timeout": 10},
+            "sweep": [{"params": q, "time": t, "error": None if t else "Timeout expired"} for q, t in sweep],
+            "perf": [{"params": params, "trimmed_mean": time, "stddev_pct": 1.0}] if time else [],
+            "comparison": {"runs": []},
+            "best": best,
+            "best_correct": best,
+        }))
+
+    def panel(self, *argv):
+        """The xl panel."""
+        args = plots.parse_args(["time", "-z", "xl", *argv])
+        (panel,) = plots.load_panels(self.config, args)
+        return panel
+
+    def test_panel_covers_every_benchmark_and_version(self):
+        self.write("pb-pesto-hybrid", "gemm", 1.0)
+        self.write("pb-pluto", "lu", schedule="static")
+        p = self.panel()
+        self.assertEqual(p.versions, ["pesto", "static", "dynamic"])
+        self.assertEqual(p.benches, ["gemm", "lu", "heat"])
+        self.assertEqual(p.cells["gemm", "pesto"].time, 1.0)
+        self.assertEqual(p.cells["lu", "static"].status, plots.TIMEOUT)
+        self.assertEqual(p.cells["heat", "pesto"].status, plots.MISSING)
+
+    def test_sizes_are_drawn_from_small_to_large(self):
+        panels = plots.load_panels(self.config, plots.parse_args(["time"]))
+        self.assertEqual([p.size for p in panels], ["xl", "xl2"])
+
+    def test_old_dates_and_ablations_are_ignored(self):
+        self.write("pb-pesto-hybrid", "gemm", 0.1, date="2026-12-13")
+        self.write("pb-pesto-atiling", "gemm", 0.2)
+        self.assertEqual(self.panel().cells["gemm", "pesto"].status, plots.MISSING)
+        self.write("pb-pesto-hybrid", "gemm", 1.0)
+        self.assertEqual(self.panel().cells["gemm", "pesto"].time, 1.0)
+        self.assertEqual(self.panel("--since", "2026-12-01").cells["gemm", "pesto"].time, 0.1)
+
+    def test_speedup_is_above_one_when_pesto_is_faster(self):
+        self.write("pb-pesto-hybrid", "gemm", 1.0)
+        self.write("pb-pluto", "gemm", 4.0, schedule="static")
+        self.write("pb-pesto-hybrid", "lu", 2.0)
+        self.write("pb-pluto", "lu", 1.0, schedule="static")
+        self.assertEqual(plots.speedups(self.panel(), "static"), {"gemm": 4.0, "lu": 0.5})
+
+    def test_no_speedup_from_a_timeout(self):
+        self.write("pb-pesto-hybrid", "gemm", 1.0)
+        self.write("pb-pluto", "gemm", schedule="static")
+        self.write("pb-pesto-tpz", "heat")
+        self.write("pb-pluto", "heat", 1.0, schedule="static")
+        self.assertEqual(plots.speedups(self.panel(), "static"), {})
+
+    def test_geomean(self):
+        self.assertAlmostEqual(plots.geomean([4.0, 0.25]), 1.0)
+        self.assertAlmostEqual(plots.geomean([2.0, 8.0]), 4.0)
+        self.assertIsNone(plots.geomean([]))
+
+    def test_share_counts_stopped_configurations(self):
+        sweep = plots.Sweep([({"T": 2}, None), ({"T": 4}, 1.0), ({"T": 8}, 1.1), ({"T": 16}, 1.4)])
+        self.assertEqual(sweep.share(0), 25)
+        self.assertEqual(sweep.share(10), 50)
+        self.assertEqual(sweep.share(50), 75)
+
+    def test_sweeps_need_every_version_and_only_pluto_is_trimmed(self):
+        points = [({"T": 2}, 1.0), ({"T": 8}, 2.0), ({"T": 16}, None)]
+        self.write("pb-pesto-hybrid", "gemm", 1.0, sweep=points)
+        self.write("pb-pluto", "gemm", 1.0, schedule="static", sweep=points)
+        self.write("pb-pesto-hybrid", "lu", 1.0, sweep=points)
+        sweeps = plots.load_sweeps(self.panel(), ["pesto", "static"], 8)
+        self.assertEqual(list(sweeps), ["gemm"])
+        self.assertEqual(len(sweeps["gemm"]["pesto"].points), 3)
+        self.assertEqual(sweeps["gemm"]["static"].points, [({"T": 8}, 2.0), ({"T": 16}, None)])
+        self.assertEqual(sweeps["gemm"]["static"].best, 2.0)
+
+    def test_timeout_that_hides_close_configurations_is_reported(self):
+        self.write("pb-pesto-hybrid", "gemm", 8.0)  # 1.5 x 8 s > 10 s
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            plots.load_sweeps(self.panel(), ["pesto"], 0)
+        self.assertIn("gemm pesto", err.getvalue())
+
+    def test_partial_balances(self):
+        self.write("pb-pesto-hybrid", "gemm", 1.0)
+        self.write("pb-pluto", "gemm", 1.0, schedule="static")
+        self.write("pb-pesto-hybrid", "lu", 1.0)
+        self.write("pb-pluto", "lu", schedule="static")
+
+        def summary(exp, bench, schedule, params, volume):
+            return {
+                "entry": {"suite": "pb", "size": "xl", "experiment": exp, "bench": bench,
+                          "schedule": schedule, "params": params},
+                "variants": {"volume": {"median": {"balance_volume": volume, "util64_volume": 0.4,
+                                                   "uncounted": 2}}},
+            }
+
+        data = plots.balances(self.panel(), ["pesto", "static"], [
+            summary("pb-pesto-hybrid", "gemm", None, {"T": 8}, 0.9),
+            summary("pb-pesto-atiling", "gemm", None, {"T": 8}, 0.1),
+            summary("pb-pluto", "gemm", "static", {"T": 4}, 0.5),
+        ], self.config)
+        pesto, static = data["gemm", "pesto"], data["gemm", "static"]
+        self.assertEqual((pesto.status, pesto.volume, pesto.time, pesto.util_volume), ("ok", 0.9, None, 0.4))
+        self.assertTrue(pesto.uncounted)
+        self.assertFalse(pesto.stale)
+        self.assertTrue(static.stale)  # measured on T=4, the best is T=8
+        self.assertEqual(data["lu", "pesto"].status, plots.MISSING)
+        self.assertEqual(data["lu", "static"].status, plots.TIMEOUT)
+
+
+if __name__ == "__main__":
+    unittest.main()
