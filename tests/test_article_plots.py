@@ -109,6 +109,16 @@ class PlotsTest(unittest.TestCase):
         self.assertEqual(self.panel().cells["gemm", "pesto"].time, 1.0)
         self.assertEqual(self.panel("--since", "2026-12-01").cells["gemm", "pesto"].time, 0.1)
 
+    def test_ablation_pairs_hybrid_and_full_algebraic(self):
+        args = plots.parse_args(["ablation"])
+        self.write("pb-pesto-hybrid", "gemm", 1.0)
+        self.write("pb-pesto-hybrid", "lu", 1.0)
+        self.assertEqual(plots.ablation(self.config, args), [])
+        self.write("pb-pesto-atiling", "gemm", 1.5)
+        ((panel, cells),) = plots.ablation(self.config, args)
+        self.assertEqual(panel.size, "xl")
+        self.assertEqual({b: (h.time, f.time) for b, (h, f) in cells.items()}, {"gemm": (1.0, 1.5)})
+
     def test_speedup_is_above_one_when_pesto_is_faster(self):
         self.write("pb-pesto-hybrid", "gemm", 1.0)
         self.write("pb-pluto", "gemm", 4.0, schedule="static")

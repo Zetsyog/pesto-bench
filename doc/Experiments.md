@@ -159,6 +159,7 @@ scripts/article/plots.py tuning-curve --pluto-min-tile 8 -o export/min-tile-8
 | `speedup` | time of Pluto / time of Pesto for each schedule, above 1 when Pesto is faster |
 | `balance` | average / maximum of the points (volume) and busy time of the threads, from [loadbalance.py](LoadBalance.md) |
 | `balance-box` | busy time of each thread in seconds: quartiles, and whiskers at the fastest and the slowest thread. One file per size |
+| `ablation` | time of full algebraic tiling (`-atiling`) / time of the hybrid, above 1 when the hybrid is faster. One file per size, once both have results |
 | `tuning-curve` | share of the sweep's configurations at most X% slower than the best one, median over the benchmarks and sizes |
 | `tuning-bars` | the same share at 10%, for each benchmark |
 | `tuning-heatmap` | time over the first two tile parameters (best value of the others) |
@@ -167,7 +168,7 @@ scripts/article/plots.py tuning-curve --pluto-min-tile 8 -o export/min-tile-8
 and `npdp-pesto` (`PESTO_EXPERIMENTS` in the script); the ablations (`-atiling`,
 `-last-dim-rect`) are left out. Only date directories from
 2026-12-14 on are read (`--since`), or from a later date for the runs of `RUN_SINCE` in
-`results.py` (`trisolv` xl2). `-s -b -z --schedule` filter as above; `tuning-heatmap`
+`results.py` (`trisolv` xl2, `seidel-2d` xl). `-s -b -z --schedule` filter as above; `tuning-heatmap`
 compares with Pluto `static` unless `--schedule` is given.
 
 To know when reading or captioning them:
@@ -194,6 +195,17 @@ To know when reading or captioning them:
   hybrid experiment, Pluto's tiles start at 2), which weighs on the shares:
   `--pluto-min-tile` drops Pluto's small tiles. Sweep configurations are timed but not
   checked for correctness.
+
+## NUMA test
+
+`experiments/numa.toml` is a copy of `article.toml` that writes to `results/numa`, so that
+runs with interleaved memory never mix with the results of the article. It tells whether
+memory placement limits a benchmark:
+
+```bash
+numactl --interleave=all scripts/article/run.py -c experiments/numa.toml -z xl \
+    -e polybench-pesto-hybrid -e polybench-pluto -b 2mm -b 3mm -b gemver
+```
 
 ## The config
 

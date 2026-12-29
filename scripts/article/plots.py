@@ -33,11 +33,12 @@ _spec.loader.exec_module(lb)
 res = lb.results  # scripts/article/results.py
 article = res.article  # scripts/article/run.py
 
-SINCE = "2026-12-14"  # older runs used older Pesto sources
+SINCE = res.ARTICLE_SINCE
 DEFAULT_OUT = article.ROOT / "export" / "article"
 PESTO = "pesto"
 # Experiments drawn as "Pesto". The others (atiling, last-dim-rect...) are ablations: left out
 PESTO_EXPERIMENTS = ("-pesto", "-pesto-hybrid", "-pesto-tpz")
+HYBRID, ATILING = "-pesto-hybrid", "-pesto-atiling"  # ablation
 
 OK, TIMEOUT, FAILED, MISSING = "ok", "timeout", "no correct result", "not measured"
 SEQUENTIAL = "not parallelized"  # correct, but the tool found no parallel loop
@@ -85,9 +86,9 @@ class Panel:
     cells: dict[tuple[str, str], Cell]  # (bench, version); every pair is present
 
 
-def is_pesto(name: str, exp: dict) -> bool:
+def is_pesto(name: str, exp: dict, suffixes: tuple[str, ...] = PESTO_EXPERIMENTS) -> bool:
     """True for the experiments drawn as Pesto."""
-    return exp["tool"] == "pesto" and name.endswith(PESTO_EXPERIMENTS)
+    return exp["tool"] == "pesto" and name.endswith(suffixes)
 
 
 def cell_of(entry: Any) -> Cell:
@@ -101,8 +102,9 @@ def cell_of(entry: Any) -> Cell:
     return Cell(status, path=entry.latest.path, timeout=entry.latest.timeout)
 
 
-def load_panels(config: dict, args: argparse.Namespace) -> list[Panel]:
-    """One panel per suite and size, in config order."""
+def load_panels(config: dict, args: argparse.Namespace,
+                pesto: tuple[str, ...] = PESTO_EXPERIMENTS) -> list[Panel]:
+    """One panel per suite and size, in config order; pesto: the experiments drawn as Pesto."""
     root = args.results_dir or article.ROOT / config.get("defaults", {}).get(
         "results_dir", "results/article"
     )
@@ -120,7 +122,7 @@ def load_panels(config: dict, args: argparse.Namespace) -> list[Panel]:
         suite, size, experiment, bench, schedule = e.key
         if experiment not in experiments:
             continue
-        if is_pesto(experiment, experiments[experiment]):
+        if is_pesto(experiment, experiments[experiment], pesto):
             version = PESTO
         elif experiments[experiment]["tool"] == "pluto" and schedule:
             version = schedule
@@ -140,7 +142,7 @@ def load_panels(config: dict, args: argparse.Namespace) -> list[Panel]:
         benches = {
             b.rstrip("/").split("/")[-1]
             for name, e in experiments.items()
-            if e["suite"] == suite and (e["tool"] == "pluto" or is_pesto(name, e))
+            if e["suite"] == suite and (e["tool"] == "pluto" or is_pesto(name, e, pesto))
             for b in e.get("benchmarks", [])
         }
         ordered = sorted((b for b in benches if not wanted or b in wanted),
@@ -173,6 +175,17 @@ def speedups(panel: Panel, schedule: str) -> dict[str, float]:
         pesto, pluto = panel.cells[b, PESTO], panel.cells[b, schedule]
         if pesto.time and pluto.time:
             out[b] = pluto.time / pesto.time
+    return out
+
+
+def ablation(config: dict, args: argparse.Namespace) -> list[tuple[Panel, dict[str, tuple[Cell, Cell]]]]:
+    """(panel, bench -> (hybrid, full algebraic)) of the sizes where both have a result."""
+    out = []
+    for hybrid, full in zip(load_panels(config, args, (HYBRID,)), load_panels(config, args, (ATILING,))):
+        cells = {b: (hybrid.cells[b, PESTO], full.cells[b, PESTO]) for b in hybrid.benches
+                 if MISSING not in (hybrid.cells[b, PESTO].status, full.cells[b, PESTO].status)}
+        if cells:
+            out.append((hybrid, cells))
     return out
 
 
@@ -831,6 +844,32 @@ class Figures:
                   ["suite", "size", "bench", "version", "param_1", "param_2", "time_over_best"], rows)
 
 
+    def ablation(self) -> None:
+        """Hybrid against full algebraic tiling, one file per size."""
+        found = ablation(self.config, self.args)
+        if not found:
+            warn("ablation: no result for both the hybrid and the full algebraic tiling")
+        for p, cells in found:
+            fig, ((ax,),) = self.subplots(1, 1.9)
+            ratios = {b: f.time / h.time for b, (h, f) in cells.items() if h.time and f.time}
+            for i, (b, (h, f)) in enumerate(cells.items()):
+                if b in ratios:
+                    ax.bar(i, ratios[b] - 1, 0.6, bottom=1, color=COLORS[PESTO])
+                else:
+                    self.marker(ax, i, (f if h.time else h).status, PESTO)
+            ax.axhline(1, color=INK, lw=0.7)
+            mean = geomean(ratios.values())
+            ax.set_ylabel("Time, full algebraic / hybrid")
+            ax.set_title(f"{SUITE_NAMES.get(p.suite, p.suite)} {p.size}"
+                         + (f", geometric mean {mean:.2f}" if mean else ""), loc="left", fontweight="bold")
+            self.bench_axis(ax, list(cells), True)
+            self.save(fig, "ablation", f"{p.suite}-{p.size}",
+                      ["suite", "size", "bench", "hybrid_time", "atiling_time", "ratio",
+                       "hybrid_status", "atiling_status"],
+                      [[p.suite, p.size, b, h.time, f.time, ratios.get(b), h.status, f.status]
+                       for b, (h, f) in cells.items()])
+
+
 def label(version: str) -> str:
     """Legend text of a version."""
     return "Pesto" if version == PESTO else f"Pluto {version}"
@@ -841,6 +880,7 @@ FIGURES = {
     "speedup": Figures.speedup,
     "balance": Figures.balance,
     "balance-box": Figures.balance_box,
+    "ablation": Figures.ablation,
     "tuning-curve": Figures.tuning_curve,
     "tuning-bars": Figures.tuning_bars,
     "tuning-heatmap": Figures.tuning_heatmap,
