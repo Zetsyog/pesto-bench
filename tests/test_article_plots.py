@@ -81,10 +81,10 @@ class PlotsTest(unittest.TestCase):
             "best_correct": best,
         }))
 
-    def panel(self, *argv):
-        """The xl panel."""
+    def panel(self, *argv, tiling="rect"):
+        """The xl panel of a tiling."""
         args = plots.parse_args(["time", "-z", "xl", "--loadbalance-dir", str(self.dir / "lb"), *argv])
-        (panel,) = plots.load_panels(self.config, args)
+        (panel,) = [p for p in plots.load_panels(self.config, args) if p.tiling == tiling]
         return panel
 
     def test_panel_covers_every_benchmark_and_version(self):
@@ -92,14 +92,33 @@ class PlotsTest(unittest.TestCase):
         self.write("pb-pluto", "lu", schedule="static")
         p = self.panel()
         self.assertEqual(p.versions, ["pesto", "static", "dynamic"])
-        self.assertEqual(p.benches, ["gemm", "lu", "heat"])
+        self.assertEqual(p.benches, ["gemm", "lu"])
         self.assertEqual(p.cells["gemm", "pesto"].time, 1.0)
         self.assertEqual(p.cells["lu", "static"].status, plots.TIMEOUT)
-        self.assertEqual(p.cells["heat", "pesto"].status, plots.MISSING)
+        self.assertEqual(p.cells["lu", "pesto"].status, plots.MISSING)
+
+    def test_a_group_per_tiling(self):
+        self.write("pb-pesto-tpz", "heat", 1.0)
+        self.write("pb-pluto", "heat", 3.0, schedule="static")
+        p = self.panel(tiling="tpz")
+        self.assertEqual((p.group, p.benches), ("pb-tpz", ["heat"]))
+        self.assertEqual(plots.speedups(p, "static"), {"heat": 3.0})
+        self.assertEqual(self.panel().group, "pb-rect")
+        args = plots.parse_args(["time", "-b", "gemm"])  # no empty tpz panel
+        self.assertEqual({q.group for q in plots.load_panels(self.config, args)}, {"pb-rect"})
+
+    def test_a_suite_without_tilings_is_one_group(self):
+        experiments = self.config["experiment"]
+        for name in ("pb-pesto-atiling", "pb-pesto-tpz"):
+            del experiments[name]
+        experiments["pb-pesto"] = experiments.pop("pb-pesto-hybrid")
+        p = self.panel(tiling="")
+        self.assertEqual((p.group, p.benches), ("pb", ["gemm", "lu", "heat"]))
 
     def test_sizes_are_drawn_from_small_to_large(self):
         panels = plots.load_panels(self.config, plots.parse_args(["time"]))
-        self.assertEqual([p.size for p in panels], ["xl", "xl2"])
+        self.assertEqual([(p.tiling, p.size) for p in panels],
+                         [("rect", "xl"), ("rect", "xl2"), ("tpz", "xl"), ("tpz", "xl2")])
 
     def test_old_dates_and_ablations_are_ignored(self):
         self.write("pb-pesto-hybrid", "gemm", 0.1, date="2026-12-13")
@@ -131,7 +150,8 @@ class PlotsTest(unittest.TestCase):
         self.write("pb-pluto", "gemm", schedule="static")
         self.write("pb-pesto-tpz", "heat")
         self.write("pb-pluto", "heat", 1.0, schedule="static")
-        self.assertEqual(plots.speedups(self.panel(), "static"), {})
+        for tiling in ("rect", "tpz"):
+            self.assertEqual(plots.speedups(self.panel(tiling=tiling), "static"), {})
 
     def test_code_without_a_parallel_loop(self):
         self.write("pb-pesto-hybrid", "gemm", 1.0)
@@ -204,6 +224,8 @@ class PlotsTest(unittest.TestCase):
         self.assertEqual(fig.files(), [("pb", "pb", [a, b]), ("pb-xl", "pb", [a]), ("pb-xl2", "pb", [b])])
         fig.panels = [a]
         self.assertEqual(fig.files(), [("pb-xl", "pb", [a])])
+        fig.panels = [plots.Panel("pb", "xl", [], [], {}, t) for t in ("rect", "tpz")]
+        self.assertEqual([name for name, _, _ in fig.files()], ["pb-rect-xl", "pb-tpz-xl"])
 
     def test_geomean(self):
         self.assertAlmostEqual(plots.geomean([4.0, 0.25]), 1.0)

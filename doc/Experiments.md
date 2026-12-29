@@ -146,6 +146,18 @@ values in its `data/` folder. Run it
 again after syncing new results. Each figure is written for every size together
 (`time/npdp.pdf`) and for each size (`time/npdp-l.pdf`, `time/npdp-xl.pdf`). It needs matplotlib, which the dev shell provides.
 
+The PolyBench kernels are separated by the tiling that Pesto uses, each with its own files,
+scales and geometric means:
+
+| files | tiling | kernels |
+|---|---|---|
+| `polybench-rect*` | rectangular | those of `polybench-pesto-hybrid` |
+| `polybench-tpz*` | trapezoidal | those of `polybench-pesto-tpz` |
+
+The kernels come from the lists of `experiments/article.toml` (`TILINGS` in the script).
+`tuning-curve/all` has one column per tiling, `ablation` only has rectangular kernels, and
+`tuning-heatmap` has one file per kernel.
+
 ```bash
 scripts/article/plots.py all                              # everything
 scripts/article/plots.py time speedup -s npdp             # some figures of one suite
@@ -160,7 +172,7 @@ scripts/article/plots.py tuning-curve --pluto-min-tile 8 -o export/min-tile-8
 | `balance` | average / maximum of the points (volume) and busy time of the threads, from [loadbalance.py](LoadBalance.md) |
 | `balance-box` | busy time of each thread in seconds: quartiles, and whiskers at the fastest and the slowest thread. One file per size |
 | `ablation` | time of full algebraic tiling (`-atiling`) / time of the hybrid, above 1 when the hybrid is faster. One file per size, once both have results |
-| `tuning-curve` | share of the sweep's configurations at most X% slower than the best one, median over the benchmarks and sizes |
+| `tuning-curve` | share of the sweep's configurations at most X% slower than the best one, median over the benchmarks and sizes. One column per tiling and suite |
 | `tuning-bars` | the same share at 10%, for each benchmark |
 | `tuning-heatmap` | time over the first two tile parameters (best value of the others) |
 

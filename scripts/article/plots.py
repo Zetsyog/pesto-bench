@@ -39,6 +39,8 @@ PESTO = "pesto"
 # Experiments drawn as "Pesto". The others (atiling, last-dim-rect...) are ablations: left out
 PESTO_EXPERIMENTS = ("-pesto", "-pesto-hybrid", "-pesto-tpz")
 HYBRID, ATILING = "-pesto-hybrid", "-pesto-atiling"  # ablation
+# Tiling of the benchmarks listed by these experiments. Each one has its own figures
+TILINGS = {HYBRID: "rect", "-pesto-tpz": "tpz"}
 
 OK, TIMEOUT, FAILED, MISSING = "ok", "timeout", "no correct result", "not measured"
 SEQUENTIAL = "not parallelized"  # correct, but the tool found no parallel loop
@@ -46,7 +48,7 @@ SEQUENTIAL = "not parallelized"  # correct, but the tool found no parallel loop
 FULL_WIDTH, COLUMN_WIDTH = 7.0, 3.33  # inches, two-column LaTeX
 NEAR_BEST = 10  # tuning-bars: % above the best time
 MAX_ABOVE = 50  # %; sweeps prune runs from 1.5x the wall time of the 20th best one
-BOX_COLUMNS = {"polybench": 7}  # balance-box: kernels per line (default 5)
+BOX_COLUMNS = {"polybench-rect": 6}  # balance-box: kernels per line (default 5)
 BOX_SOURCES = ("likwid", "time")
 HEATMAP_BENCHES = ("syr2k", "jacobi-2d", "nw")
 
@@ -55,6 +57,7 @@ COLORS = {PESTO: "#2450b5", "static": "#e0662a", "dynamic": "#1fae8c", "guided":
 OTHER_COLOR = "#8a8a8a"
 INK, MUTED, GRID = "#191919", "#666666", "#dddddd"
 SUITE_NAMES = {"polybench": "PolyBench", "npdp": "NPDP"}
+TILING_NAMES = {"rect": "rectangular", "tpz": "trapezoidal"}
 MARKERS = {TIMEOUT: "^", FAILED: "x", MISSING: "o", SEQUENTIAL: "s"}
 HOLLOW = (MISSING, SEQUENTIAL)
 
@@ -77,18 +80,35 @@ class Cell:
 
 @dataclass
 class Panel:
-    """The benchmarks of one suite and size; versions are "pesto" and Pluto's schedules."""
+    """The benchmarks of one suite, tiling and size; versions are "pesto" and Pluto's schedules."""
 
     suite: str
     size: str
     versions: list[str]
     benches: list[str]
     cells: dict[tuple[str, str], Cell]  # (bench, version); every pair is present
+    tiling: str = ""  # of TILINGS, empty for a suite that has only one
+
+    @property
+    def group(self) -> str:
+        """The benchmarks drawn together, as in the file names: polybench-rect, npdp..."""
+        return f"{self.suite}-{self.tiling}" if self.tiling else self.suite
 
 
 def is_pesto(name: str, exp: dict, suffixes: tuple[str, ...] = PESTO_EXPERIMENTS) -> bool:
     """True for the experiments drawn as Pesto."""
     return exp["tool"] == "pesto" and name.endswith(suffixes)
+
+
+def tilings_of(suite: str, experiments: dict) -> dict[str, str]:
+    """bench -> tiling, from the experiments of the suite that list it."""
+    return {
+        b.rstrip("/").split("/")[-1]: tiling
+        for suffix, tiling in TILINGS.items()
+        for name, e in experiments.items()
+        if e["suite"] == suite and is_pesto(name, e, (suffix,))
+        for b in e.get("benchmarks", [])
+    }
 
 
 def cell_of(entry: Any) -> Cell:
@@ -104,7 +124,7 @@ def cell_of(entry: Any) -> Cell:
 
 def load_panels(config: dict, args: argparse.Namespace,
                 pesto: tuple[str, ...] = PESTO_EXPERIMENTS) -> list[Panel]:
-    """One panel per suite and size, in config order; pesto: the experiments drawn as Pesto."""
+    """One panel per suite, tiling and size, in this order; pesto: the experiments drawn as Pesto."""
     root = args.results_dir or article.ROOT / config.get("defaults", {}).get(
         "results_dir", "results/article"
     )
@@ -147,12 +167,15 @@ def load_panels(config: dict, args: argparse.Namespace,
         }
         ordered = sorted((b for b in benches if not wanted or b in wanted),
                          key=lambda b: order("bench", b))
+        tiling_of = tilings_of(suite, experiments)
         versions = [PESTO] + list(sconf.get("pluto_schedules", []))
-        for size in sorted(sconf.get("sizes", {}), key=size_rank):
-            if ordered and not (args.size and size not in args.size):
-                cells = {(b, v): found.get((suite, size, b, v), Cell())
-                         for b in ordered for v in versions}
-                panels.append(Panel(suite, size, versions, ordered, cells))
+        for tiling in (*TILINGS.values(), ""):
+            group = [b for b in ordered if tiling_of.get(b, "") == tiling]
+            for size in sorted(sconf.get("sizes", {}), key=size_rank):
+                if group and not (args.size and size not in args.size):
+                    cells = {(b, v): found.get((suite, size, b, v), Cell())
+                             for b in group for v in versions}
+                    panels.append(Panel(suite, size, versions, group, cells, tiling))
     return panels
 
 
@@ -329,7 +352,7 @@ def load_sweeps(panel: Panel, versions: list[str], pluto_min_tile: int) -> dict[
             for v, s in sweeps.items():
                 limit = panel.cells[b, v].timeout
                 if limit and s.best * (1 + MAX_ABOVE / 100) > limit:
-                    warn(f"{panel.suite} {panel.size} {b} {v}: the {limit:g} s timeout hides "
+                    warn(f"{panel.group} {panel.size} {b} {v}: the {limit:g} s timeout hides "
                          f"configurations within {MAX_ABOVE}% of the best")
     return out
 
@@ -367,20 +390,20 @@ class Figures:
 
     # ---- helpers
 
-    def suites(self) -> dict[str, list[Panel]]:
-        """The panels of each suite."""
+    def groups(self) -> dict[str, list[Panel]]:
+        """The panels of each group: a suite, or one tiling of it."""
         out: dict[str, list[Panel]] = {}
         for p in self.panels:
-            out.setdefault(p.suite, []).append(p)
+            out.setdefault(p.group, []).append(p)
         return out
 
     def files(self) -> list[tuple[str, str, list[Panel]]]:
         """(end of the file name, suite, panels): every size together, then one file per size."""
         out = []
-        for suite, panels in self.suites().items():
+        for group, panels in self.groups().items():
             if len(panels) > 1:
-                out.append((suite, suite, panels))
-            out += [(f"{suite}-{p.size}", suite, [p]) for p in panels]
+                out.append((group, panels[0].suite, panels))
+            out += [(f"{group}-{p.size}", p.suite, [p]) for p in panels]
         return out
 
     def versions(self, panel: Panel) -> list[str]:
@@ -553,7 +576,7 @@ class Figures:
                     rows.append([suite, p.size, f"geomean (n={len(parallel[s])})", s, means[s], "", "", ""])
                     left_out = [b for b in p.benches if b not in parallel[s]]
                     if left_out:
-                        warn(f"speedup {suite} {p.size} {s}: not in the geometric mean: " + ", ".join(left_out))
+                        warn(f"speedup {p.group} {p.size} {s}: not in the geometric mean: " + ", ".join(left_out))
                 self.bench_axis(ax, p.benches + ["geomean"], ax is axes[-1, 0])
                 ax.axvline(last - 0.5, color=MUTED, lw=0.6)
                 ax.axhline(1, color=INK, lw=0.6)
@@ -600,10 +623,10 @@ class Figures:
                 data = balances(p, versions, summaries, self.config)
                 todo = [f"{b} {v}" for (b, v), x in data.items() if x.status == MISSING]
                 if todo:
-                    warn(f"balance {suite} {p.size}: not measured yet: " + ", ".join(todo))
+                    warn(f"balance {p.group} {p.size}: not measured yet: " + ", ".join(todo))
                 old = [f"{b} {v}" for (b, v), x in data.items() if x.stale]
                 if old:
-                    warn(f"balance {suite} {p.size}: not measured on the current best "
+                    warn(f"balance {p.group} {p.size}: not measured on the current best "
                          "configuration: " + ", ".join(old))
                 for (b, v), x in data.items():
                     rows.append([suite, p.size, b, v, x.status, x.volume, x.time, x.util_volume,
@@ -653,7 +676,7 @@ class Figures:
                 versions = self.versions(p)
                 data = thread_times(p, versions, summaries, self.config, source, self.args.loadbalance_dir)
                 if not data:
-                    warn(f"balance-box {source} {p.suite} {p.size}: no data"
+                    warn(f"balance-box {source} {p.group} {p.size}: no data"
                          + (", run loadbalance.py run --variants time --skip-done" if source == "time" else ""))
                     continue
                 self.boxes(source, p, versions, data)
@@ -664,8 +687,8 @@ class Figures:
         benches = [b for b in p.benches if any((b, v) in data for v in versions)]
         left_out = [b for b in p.benches if b not in benches]
         if left_out:
-            warn(f"balance-box {source} {p.suite} {p.size}: no data for " + ", ".join(left_out))
-        cols = min(BOX_COLUMNS.get(p.suite, 5), len(benches))
+            warn(f"balance-box {source} {p.group} {p.size}: no data for " + ", ".join(left_out))
+        cols = min(BOX_COLUMNS.get(p.group, 5), len(benches))
         lines = math.ceil(len(benches) / cols)
         fig, axes = self.subplots(lines, 0.45 + 1.15 * lines, cols=cols)
         flat, rows, statuses = list(axes.flat), [], []
@@ -700,24 +723,25 @@ class Figures:
             ax.set_title(f"{b} ({unit})", fontsize=7)
         fig.supylabel("Busy time of the threads", fontsize=7)
         self.legend(fig, versions, statuses)
-        self.save(fig, "balance-box", f"{source}-{p.suite}-{p.size}",
+        self.save(fig, "balance-box", f"{source}-{p.group}-{p.size}",
                   ["suite", "size", "bench", "version", "status", "min_s", "q1_s", "median_s", "q3_s",
                    "max_s", "mean_s", "n_cores"], rows)
 
     def tuning_curve(self) -> None:
         """Share of the configurations close to the best one, median over the benchmarks."""
-        suites = self.suites()
-        self.curves("all", suites)
-        for suite, panels in suites.items():
+        groups = self.groups()
+        self.curves("all", list(groups.values()))
+        for group, panels in groups.items():
             for p in panels if len(panels) > 1 else []:
-                self.curves(f"{suite}-{p.size}", {suite: [p]}, f", {p.size}")
+                self.curves(f"{group}-{p.size}", [[p]], f", {p.size}")
 
-    def curves(self, name: str, suites: dict[str, list[Panel]], size: str = "") -> None:
-        """One tuning-curve file: a column per suite."""
-        fig, axes = self.subplots(1, 1.95, cols=len(suites), width=COLUMN_WIDTH, sharey=True)
+    def curves(self, name: str, groups: list[list[Panel]], size: str = "") -> None:
+        """One tuning-curve file: a column per group."""
+        fig, axes = self.subplots(1, 2.15, cols=len(groups), width=COLUMN_WIDTH, sharey=True)
         above = list(range(0, MAX_ABOVE + 1))
         rows = []
-        for ax, (suite, panels) in zip(axes[0], suites.items()):
+        for ax, panels in zip(axes[0], groups):
+            suite, tiling = panels[0].suite, panels[0].tiling
             versions = self.versions(panels[0])
             cases = [s for p in panels
                      for s in load_sweeps(p, versions, self.args.pluto_min_tile).values()]
@@ -725,17 +749,21 @@ class Figures:
                 if not cases:
                     continue
                 ys = [statistics.median(c[v].share(x) for c in cases) for x in above]
-                rows += [[suite, v, len(cases), x, y] for x, y in zip(above, ys)]
+                rows += [[suite, tiling, v, len(cases), x, y] for x, y in zip(above, ys)]
                 ax.plot(above, ys, color=COLORS.get(v, OTHER_COLOR), lw=1.4, clip_on=False,
                         ls="-" if v == PESTO else {"static": "--", "dynamic": "-.", "guided": ":"}.get(v, "-"))
             ax.set_xlim(0, MAX_ABOVE)
             ax.set_ylim(bottom=0)
             ax.grid()
-            ax.set_title(f"{SUITE_NAMES.get(suite, suite)}{size} (n={len(cases)})", loc="left", fontweight="bold")
-            ax.set_xlabel("Slowdown vs best (%)")
+            title = SUITE_NAMES.get(suite, suite) + size
+            if tiling:
+                title += f"\n{TILING_NAMES[tiling]}"
+            sep = "\n" if len(groups) > 2 else " "  # narrow columns
+            ax.set_title(f"{title}{sep}(n={len(cases)})", loc="left", fontweight="bold")
+        fig.supxlabel("Slowdown vs best (%)", fontsize=7)
         axes[0, 0].set_ylabel("Configurations (%)")
         self.curve_legend(fig, self.versions(self.panels[0]))
-        self.save(fig, "tuning-curve", name, ["suite", "version", "n_cases", "within_pct", "median_share_pct"], rows)
+        self.save(fig, "tuning-curve", name, ["suite", "tiling", "version", "n_cases", "within_pct", "median_share_pct"], rows)
 
     @staticmethod
     def curve_legend(fig: Any, versions: list[str]) -> None:
