@@ -167,8 +167,8 @@ scripts/article/plots.py tuning-curve --pluto-min-tile 8 -o export/min-tile-8
 and `npdp-pesto` (`PESTO_EXPERIMENTS` in the script); the ablations (`-atiling`,
 `-last-dim-rect`) are left out. Only date directories from
 2026-12-14 on are read (`--since`), or from a later date for the runs of `RUN_SINCE` in
-`results.py` (`trisolv` xl2). `-s -b -z --schedule` filter as above; `balance` and
-`tuning-heatmap` compare with Pluto `static` unless `--schedule` is given.
+`results.py` (`trisolv` xl2). `-s -b -z --schedule` filter as above; `tuning-heatmap`
+compares with Pluto `static` unless `--schedule` is given.
 
 To know when reading or captioning them:
 

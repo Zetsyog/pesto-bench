@@ -579,8 +579,7 @@ class Figures:
 
         summaries = lb.scan_summaries(self.args.loadbalance_dir, [])
         for name, suite, panels in self.files():
-            chosen = self.args.schedule or ["static"]
-            versions = [v for v in panels[0].versions if v == PESTO or v in chosen]
+            versions = self.versions(panels[0])
             fig, axes = self.subplots(2 * len(panels), 0.75 + 2.1 * len(panels))
             offsets, width = self.offsets(len(versions))
             rows, statuses, ticks, stars = [], [], False, False
@@ -862,7 +861,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("-b", "--bench", action="append", default=[], help="name or path")
     ap.add_argument("-z", "--size", action="append", default=[])
     ap.add_argument("--schedule", action="append", default=[],
-                    help="Pluto schedules (default: all; static for balance and tuning-heatmap)")
+                    help="Pluto schedules (default: all; static for tuning-heatmap)")
     ap.add_argument("--since", default=SINCE, help="only date directories >= SINCE (default %(default)s)")
     ap.add_argument("--noise", type=float, default=5.0, metavar="PCT",
                     help="time: mark results whose stddev is above PCT%% (default 5)")
