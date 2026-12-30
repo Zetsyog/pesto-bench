@@ -188,6 +188,7 @@ scripts/article/plots.py tuning-curve --pluto-min-tile 8 -o export/min-tile-8
 | `tuning-heatmap` | time over the first two tile parameters (best value of the others) |
 | `overhead` | share of the kernel time spent in the Trahrhe functions, from [overhead.py](Overhead.md): mean of the threads, and the thread that spends the most in them |
 | `maxcut` | the two implementations of `max_cut_volume()`, from [maxcut_eval.py](Maxcut.md): kernel time of the Trahrhe header / that of `gen_maxcut.py` (the line spans the quartiles of the runs), and the share of the kernel time spent in the function. One file per size |
+| `maxcut-pluto` | time of the fastest Pluto schedule / kernel time with each `max_cut_volume()`, above 1 when Pesto is faster. Pluto's times come from the sweeps and Pesto's from `maxcut_eval.py`, another session: the black tick is Pesto in the sweeps, and its distance to the `gen_maxcut.py` bar is the drift between both. One file per size |
 | `scaling` | speedup over the original sequential code against the number of threads, one panel per benchmark, from [another config](Reproduce.md#9-scaling) |
 
 "Pesto", or "Pesto, volume-guided", is the fastest of the Pesto experiments that have the benchmark (hybrid, full

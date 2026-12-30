@@ -223,6 +223,14 @@ class PlotsTest(unittest.TestCase):
         self.assertEqual((x.share["trahrhe"], x.stale), (0.25, False))
         self.assertEqual(plots.maxcuts(self.panel(), [s | {"error": "outputs differ"}], self.config), {})
 
+    def test_best_pluto(self):
+        cells = {("a", "static"): plots.Cell(plots.OK, 2.0), ("a", "dynamic"): plots.Cell(plots.OK, 1.0),
+                 ("b", "static"): plots.Cell(plots.TIMEOUT), ("b", "dynamic"): plots.Cell()}
+        panel = plots.Panel("pb", "xl", ["pesto", "static", "dynamic"], ["a", "b"], cells)
+        self.assertEqual(plots.best_pluto(panel, "a", ["static", "dynamic"]), "dynamic")
+        self.assertEqual(plots.best_pluto(panel, "a", ["static"]), "static")
+        self.assertIsNone(plots.best_pluto(panel, "b", ["static", "dynamic"]))
+
     def test_old_dates_are_ignored(self):
         self.write("pb-pesto-hybrid", "gemm", 0.1, date="2026-12-13")
         self.assertEqual(self.panel().cells["gemm", "pesto"].status, plots.MISSING)

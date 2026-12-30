@@ -376,6 +376,12 @@ def maxcuts(panel: Panel, summaries: list[dict], config: dict) -> dict[str, Maxc
     return out
 
 
+def best_pluto(panel: Panel, bench: str, schedules: list[str]) -> Optional[str]:
+    """The schedule with which Pluto is the fastest, None if none has a time."""
+    timed = [s for s in schedules if panel.cells[bench, s].time]
+    return min(timed, key=lambda s: panel.cells[bench, s].time) if timed else None
+
+
 def balances(panel: Panel, versions: list[str], summaries: list[dict], config: dict) -> dict:
     """(bench, version) -> Balance."""
     by_key = summaries_of(panel, summaries, config)
@@ -1156,6 +1162,77 @@ class Figures:
                         *(100 * s for s in x.share.values()), int(x.stale)]
                        for b, x in ((b, data[b]) for b in benches)])
 
+    def maxcut_pluto(self) -> None:
+        """Speedup of both forms of max_cut_volume() over the best Pluto schedule, one file per size.
+        Pluto's times come from the sweeps: the tick is Pesto in the same sweeps."""
+        # pylint: disable=import-outside-toplevel
+        from matplotlib.lines import Line2D
+        from matplotlib.patches import Patch
+        from matplotlib.ticker import LogLocator
+
+        summaries = lb.scan_summaries(self.args.maxcut_dir, [])
+        found = [(p, maxcuts(p, summaries, self.config)) for p in self.panels]
+        if not any(data for _, data in found):
+            warn("maxcut-pluto: no result")
+        for p, data in found:
+            if not data:
+                continue
+            schedules = [v for v in self.versions(p) if v != PESTO]
+            best = {b: best_pluto(p, b, schedules) for b in p.benches}
+            benches = [b for b in p.benches if b in data and best[b]]
+            left_out = [b for b in p.benches if b not in benches]
+            if left_out:
+                warn(f"maxcut-pluto {p.group} {p.size}: no data for " + ", ".join(left_out))
+            if not benches:
+                continue
+            self.warn_stale("maxcut-pluto", p, [b for b in benches if data[b].stale])
+            fig, axes = self.subplots(1, 2.3)
+            ax = axes[0, 0]
+            offsets, width = self.offsets(len(MAXCUT_FORMS))
+            speedup: dict[str, dict[str, float]] = {"sweep": {}, **{f: {} for f in MAXCUT_FORMS}}
+            rows, statuses = [], []
+            for b in benches:
+                pluto, pesto = p.cells[b, best[b]], p.cells[b, PESTO]
+                speedup["sweep"][b] = pluto.time / pesto.time if pesto.time else math.nan
+                for form in MAXCUT_FORMS:
+                    speedup[form][b] = pluto.time / data[b].times[form]
+                rows.append([p.suite, p.size, b, best[b], pluto.time, pesto.time, *data[b].times.values(),
+                             *(speedup[k][b] for k in speedup), int(pluto.sequential), int(data[b].stale)])
+            averaged = [b for b in benches if not p.cells[b, best[b]].sequential
+                        and not math.isnan(speedup["sweep"][b])]
+            means = {k: geomean(v[b] for b in averaged) for k, v in speedup.items()}
+            labels = benches + (["geomean"] if averaged else [])
+            for i, b in enumerate(labels):
+                get = {k: v.get(b, means[k]) for k, v in speedup.items()}
+                for (form, (color, _)), dx in zip(MAXCUT_FORMS.items(), offsets):
+                    ax.bar(i + dx, get[form] - 1, width * 0.88, bottom=1, color=color)
+                ax.plot([i - 0.42, i + 0.42], [get["sweep"]] * 2, color=INK, lw=1.1, zorder=4)
+                if b in best and p.cells[b, best[b]].sequential:
+                    statuses.append(SEQUENTIAL)
+                    self.above(ax, i, max(1, *(x for x in get.values() if not math.isnan(x))) * 1.2, best[b])
+            every = [x for v in speedup.values() for x in v.values() if not math.isnan(x)] + [1.0]
+            ax.set_yscale("log", base=2)
+            ax.set_ylim(min(every) / 1.3, max(every) * 1.3)
+            ax.yaxis.set_major_locator(LogLocator(base=2, numticks=20))
+            ax.yaxis.set_major_formatter(lambda y, _: f"{y:g}")
+            ax.yaxis.set_minor_locator(self.plt.NullLocator())
+            self.bench_axis(ax, labels, True)
+            ax.axhline(1, color=INK, lw=0.6)
+            ax.set_ylabel("Speedup over best Pluto")
+            ax.set_title(p.size, loc="left", fontweight="bold")
+            if averaged:
+                ax.axvline(len(benches) - 0.5, color=MUTED, lw=0.6)
+                ax.set_title(f"geomean (n={len(averaged)}): gen_maxcut.py {means['script']:.2f}, "
+                             f"Trahrhe {means['trahrhe']:.2f}, sweep {means['sweep']:.2f}",
+                             loc="right", x=0.995, color=MUTED, fontsize=7)
+            self.legend(fig, [], statuses,
+                        [(Patch(color=color), text) for color, text in MAXCUT_FORMS.values()]
+                        + [(Line2D([], [], color=INK, lw=1.1), "Pesto in the sweep")])
+            self.save(fig, "maxcut-pluto", f"{p.group}-{p.size}",
+                      ["suite", "size", "bench", "pluto_schedule", "pluto_time_s", "sweep_time_s",
+                       "script_time_s", "trahrhe_time_s", "sweep_speedup", "script_speedup",
+                       "trahrhe_speedup", "pluto_not_parallelized", "other_configuration"], rows)
+
     def scaling(self) -> None:
         """Speedup over the original sequential code against the number of threads."""
         # pylint: disable=import-outside-toplevel
@@ -1235,6 +1312,7 @@ FIGURES = {
     "tuning-heatmap": Figures.tuning_heatmap,
     "overhead": Figures.overhead,
     "maxcut": Figures.maxcut,
+    "maxcut-pluto": Figures.maxcut_pluto,
     "scaling": Figures.scaling,
 }
 
