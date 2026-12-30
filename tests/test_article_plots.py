@@ -120,9 +120,56 @@ class PlotsTest(unittest.TestCase):
         self.assertEqual([(p.tiling, p.size) for p in panels],
                          [("rect", "xl"), ("rect", "xl2"), ("tpz", "xl"), ("tpz", "xl2")])
 
-    def test_old_dates_and_ablations_are_ignored(self):
+    def test_pesto_is_the_fastest_experiment_as_in_the_spreadsheet(self):
+        self.write("pb-pesto-hybrid", "gemm", 1.0)
+        self.write("pb-pesto-atiling", "gemm", 0.5)
+        self.write("pb-pluto", "gemm", 2.0, schedule="static")
+        p = self.panel()
+        self.assertEqual((p.cells["gemm", "pesto"].time, p.cells["gemm", "pesto"].experiment),
+                         (0.5, "pb-pesto-atiling"))
+        self.assertEqual(plots.speedups(p, "static"), {"gemm": 4.0})
+        self.write("pb-pesto-atiling", "gemm")  # timed out: the hybrid is left
+        self.assertEqual(self.panel().cells["gemm", "pesto"].experiment, "pb-pesto-hybrid")
+
+    def test_every_pesto_experiment_of_the_article_is_drawn(self):
+        """The spreadsheet takes the best of all of them."""
+        experiments = plots.article.load_config(plots.article.DEFAULT_CONFIG)["experiment"]
+        self.assertEqual([n for n, e in experiments.items()
+                          if e["tool"] == "pesto" and not plots.is_pesto(n, e)], [])
+
+    @staticmethod
+    def summary(exp, params=None, **content):
+        return {"entry": {"suite": "pb", "size": "xl", "experiment": exp, "bench": "gemm",
+                          "schedule": None, "params": params or {"T": 8}}, **content}
+
+    def test_overheads(self):
+        self.write("pb-pesto-hybrid", "gemm", 1.0)
+        hybrid = self.summary("pb-pesto-hybrid", forms={"best": {"median": {"share_sum": 0.1}}})
+        failed = self.summary("pb-pesto-atiling", forms={}, error="no source")
+        exact = self.summary("pb-pesto-atiling", forms={"exact": {}, "dichotomy": {}})
+        found = plots.overheads(self.panel(), [hybrid, failed, exact], self.config)
+        self.assertEqual(found, {"gemm": ({"share_sum": 0.1}, False)})
+        self.write("pb-pesto-atiling", "gemm", 0.5)  # same parameters, but another code
+        self.assertTrue(plots.overheads(self.panel(), [hybrid], self.config)["gemm"][1])
+        atiling = self.summary("pb-pesto-atiling", forms={"best": {"median": {"share_sum": 0.2}}})
+        for order in ([hybrid, atiling], [atiling, hybrid]):
+            self.assertEqual(plots.overheads(self.panel(), order, self.config),
+                             {"gemm": ({"share_sum": 0.2}, False)})
+
+    def test_maxcuts(self):
+        self.write("pb-pesto-hybrid", "gemm", 1.0)
+        s = self.summary(
+            "pb-pesto-hybrid",
+            times={"script": {"median": 2.0, "times": [1.0, 2.0, 3.0]},
+                   "trahrhe": {"median": 3.0, "times": [3.0, 3.0, 3.0]}},
+            calls={"script": {"share": 0.0}, "trahrhe": {"share": 0.25}})
+        x = plots.maxcuts(self.panel(), [s], self.config)["gemm"]
+        self.assertEqual((x.ratio, x.low, x.high), (1.5, 3 / 2.5, 3 / 1.5))
+        self.assertEqual((x.share["trahrhe"], x.stale), (0.25, False))
+        self.assertEqual(plots.maxcuts(self.panel(), [s | {"error": "outputs differ"}], self.config), {})
+
+    def test_old_dates_are_ignored(self):
         self.write("pb-pesto-hybrid", "gemm", 0.1, date="2026-12-13")
-        self.write("pb-pesto-atiling", "gemm", 0.2)
         self.assertEqual(self.panel().cells["gemm", "pesto"].status, plots.MISSING)
         self.write("pb-pesto-hybrid", "gemm", 1.0)
         self.assertEqual(self.panel().cells["gemm", "pesto"].time, 1.0)

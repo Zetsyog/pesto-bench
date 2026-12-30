@@ -36,11 +36,14 @@ article = res.article  # scripts/article/run.py
 
 SINCE = res.ARTICLE_SINCE
 DEFAULT_OUT = article.ROOT / "export" / "article"
+OVERHEAD_DIR = article.ROOT / "results" / "overhead"  # overhead.py
+MAXCUT_DIR = article.ROOT / "results" / "maxcut"  # maxcut_eval.py
 SCALING_CONFIG = article.ROOT / "experiments" / "scaling.toml"
 PESTO = "pesto"
-# Experiments drawn as "Pesto". The others (atiling, last-dim-rect...) are ablations: left out
-PESTO_EXPERIMENTS = ("-pesto", "-pesto-hybrid", "-pesto-tpz")
 HYBRID, ATILING = "-pesto-hybrid", "-pesto-atiling"  # ablation
+# Experiments drawn as "Pesto": the fastest one, as "Best pesto" in the spreadsheet of results.py
+PESTO_EXPERIMENTS = ("-pesto", HYBRID, "-pesto-tpz", ATILING, "-pesto-last-dim-rect")
+SCALING_EXPERIMENTS = ("-pesto", HYBRID, "-pesto-tpz")  # scaling draws ATILING apart
 ORIGINAL = "-sequential"  # scaling: the original code on one thread
 FULL_ALGEBRAIC = "full algebraic"  # scaling: version of the ATILING experiments
 # Tiling of the benchmarks listed by these experiments. Each one has its own figures
@@ -59,6 +62,8 @@ HEATMAP_BENCHES = ("syr2k", "jacobi-2d", "nw")
 # One colour per version in every figure, of increasing lightness (greyscale print)
 COLORS = {PESTO: "#2450b5", "static": "#e0662a", "dynamic": "#1fae8c", "guided": "#e2a41c"}
 OTHER_COLOR = "#8a8a8a"
+# maxcut: (colour, legend) of the implementations of max_cut_volume()
+MAXCUT_FORMS = {"script": (COLORS[PESTO], "gen_maxcut.py"), "trahrhe": ("#7fa0ea", "Trahrhe header")}
 # scaling: (colour, line, marker) of each version
 LINES = {
     PESTO: (COLORS[PESTO], "-", "o"), FULL_ALGEBRAIC: ("#7fa0ea", "-", "D"),
@@ -86,6 +91,7 @@ class Cell:
     path: Optional[Path] = None
     timeout: Optional[float] = None
     sequential: bool = False  # not parallelized: left out of the averages
+    experiment: str = ""
 
 
 @dataclass
@@ -125,11 +131,13 @@ def cell_of(entry: Any) -> Cell:
     """Cell of a results.py entry."""
     r = entry.chosen
     if r is not None:
-        return Cell(OK, r.time, r.stddev_pct, r.params, r.path, r.timeout, entry.sequential)
+        return Cell(OK, r.time, r.stddev_pct, r.params, r.path, r.timeout, entry.sequential,
+                    entry.key[2])
     status = {"all-timeout": TIMEOUT, "interrupted": MISSING, "unreadable": MISSING}.get(
         entry.latest.status, FAILED
     )
-    return Cell(status, path=entry.latest.path, timeout=entry.latest.timeout)
+    return Cell(status, path=entry.latest.path, timeout=entry.latest.timeout,
+                experiment=entry.key[2])
 
 
 def load_panels(config: dict, args: argparse.Namespace,
@@ -261,7 +269,7 @@ def scalings(config: dict, args: argparse.Namespace) -> list[Scaling]:
         for b in p.benches if p.cells[b, PESTO].time
     }
     found: dict[tuple[str, str], dict[str, dict[int, Cell]]] = {}
-    for suffixes, renamed in ((PESTO_EXPERIMENTS, PESTO), ((ATILING,), FULL_ALGEBRAIC)):
+    for suffixes, renamed in ((SCALING_EXPERIMENTS, PESTO), ((ATILING,), FULL_ALGEBRAIC)):
         for p in load_panels(config, args, suffixes):
             for (b, v), cell in p.cells.items():
                 if v == PESTO or renamed == PESTO:  # Pluto is the same in both
@@ -298,15 +306,64 @@ class Balance:
 
 
 def summaries_of(panel: Panel, summaries: list[dict], config: dict) -> dict[tuple[str, str], dict]:
-    """(bench, version) -> loadbalance.py summary."""
-    by_key = {}
+    """(bench, version) -> summary, of the experiment drawn if it was measured, else of another
+    one of the same version (see other_configuration)."""
+    by_key: dict[tuple[str, str], dict] = {}
     for s in summaries:
         e = s["entry"]
         exp = config.get("experiment", {}).get(e["experiment"])
         if exp and e["suite"] == panel.suite and e["size"] == panel.size:
             if exp["tool"] == "pluto" or is_pesto(e["experiment"], exp):
-                by_key[e["bench"], e["schedule"] or PESTO] = s
+                key = e["bench"], e["schedule"] or PESTO
+                if key not in by_key or e["experiment"] == panel.cells.get(key, Cell()).experiment:
+                    by_key[key] = s
     return by_key
+
+
+def other_configuration(cell: Cell, summary: dict) -> bool:
+    """True if the summary was measured on another configuration than the best one."""
+    e = summary["entry"]
+    return (e["experiment"], e.get("params")) != (cell.experiment, cell.params)
+
+
+def overheads(panel: Panel, summaries: list[dict], config: dict) -> dict[str, tuple[dict, bool]]:
+    """bench -> (medians of overhead.py, measured on another configuration)."""
+    usable = [s for s in summaries if "error" not in s and "best" in (s.get("forms") or {})]
+    return {b: (s["forms"]["best"]["median"], other_configuration(panel.cells[b, PESTO], s))
+            for (b, v), s in summaries_of(panel, usable, config).items()
+            if v == PESTO and b in panel.benches}
+
+
+@dataclass
+class Maxcut:
+    """Both forms of max_cut_volume() on one benchmark, from maxcut_eval.py."""
+
+    times: dict[str, float]  # form -> median kernel time
+    low: float  # ratio of the quartiles of the times that are the closest, and the farthest
+    high: float
+    share: dict[str, float]  # form -> time in max_cut_volume() / kernel time
+    stale: bool  # measured on another configuration than the current best one
+
+    @property
+    def ratio(self) -> float:
+        """T_trahrhe / T_script."""
+        return self.times["trahrhe"] / self.times["script"]
+
+
+def maxcuts(panel: Panel, summaries: list[dict], config: dict) -> dict[str, Maxcut]:
+    """bench -> comparison of the two forms."""
+    out = {}
+    usable = [s for s in summaries if "error" not in s and s.get("times") and s.get("calls")]
+    for (b, v), s in summaries_of(panel, usable, config).items():
+        if v != PESTO or b not in panel.benches:
+            continue
+        quartiles = {f: box_stats(s["times"][f]["times"]) for f in MAXCUT_FORMS}
+        script, trahrhe = quartiles["script"], quartiles["trahrhe"]
+        out[b] = Maxcut({f: s["times"][f]["median"] for f in MAXCUT_FORMS},
+                        trahrhe["q1"] / script["q3"], trahrhe["q3"] / script["q1"],
+                        {f: s["calls"][f]["share"] for f in MAXCUT_FORMS},
+                        other_configuration(panel.cells[b, PESTO], s))
+    return out
 
 
 def balances(panel: Panel, versions: list[str], summaries: list[dict], config: dict) -> dict:
@@ -331,7 +388,7 @@ def balances(panel: Panel, versions: list[str], summaries: list[dict], config: d
             out[b, v] = Balance(
                 OK if measured else MISSING, get["balance_volume"], get["balance_time"],
                 get["util64_volume"], get["util64_time"], bool(get["uncounted"]),
-                s["entry"].get("params") != cell.params,
+                other_configuration(cell, s),
             )
     return out
 
@@ -497,6 +554,13 @@ class Figures:
             writer.writerow(header)
             writer.writerows(["" if v is None else v for v in row] for row in rows)
         print(f"wrote {path}")
+
+    @staticmethod
+    def warn_stale(figure: str, panel: Panel, names: list[str]) -> None:
+        """Values that are not those of the configuration of the time figure."""
+        if names:
+            warn(f"{figure} {panel.group} {panel.size}: not measured on the current best "
+                 "configuration: " + ", ".join(names))
 
     def subplots(self, rows: int, height: float, cols: int = 1, width: float = FULL_WIDTH, **kw: Any):
         """Figure of the requested or default width; axes always as a 2D array."""
@@ -697,9 +761,7 @@ class Figures:
                 if todo:
                     warn(f"balance {p.group} {p.size}: not measured yet: " + ", ".join(todo))
                 old = [f"{b} {v}" for (b, v), x in data.items() if x.stale]
-                if old:
-                    warn(f"balance {p.group} {p.size}: not measured on the current best "
-                         "configuration: " + ", ".join(old))
+                self.warn_stale("balance", p, old)
                 for (b, v), x in data.items():
                     rows.append([suite, p.size, b, v, x.status, x.volume, x.time, x.util_volume,
                                  x.util_time, int(x.uncounted), int(x.stale)])
@@ -751,6 +813,9 @@ class Figures:
                     warn(f"balance-box {source} {p.group} {p.size}: no data"
                          + (", run loadbalance.py run --variants time --skip-done" if source == "time" else ""))
                     continue
+                used = summaries_of(p, summaries, self.config)
+                self.warn_stale(f"balance-box {source}", p, [
+                    f"{b} {v}" for b, v in data if other_configuration(p.cells[b, v], used[b, v])])
                 self.boxes(source, p, versions, data)
 
     def boxes(self, source: str, p: Panel, versions: list[str], data: dict) -> None:
@@ -978,6 +1043,94 @@ class Figures:
                       [[p.suite, p.size, b, h.time, f.time, ratios.get(b), h.status, f.status]
                        for b, (h, f) in cells.items()])
 
+    def overhead(self) -> None:
+        """Share of the kernel time spent in the Trahrhe functions."""
+        # pylint: disable=import-outside-toplevel
+        from matplotlib.lines import Line2D
+
+        summaries = lb.scan_summaries(self.args.overhead_dir, [])
+        for name, suite, panels in self.files():
+            found = [(p, overheads(p, summaries, self.config)) for p in panels]
+            found = [(p, data) for p, data in found if data]
+            if not found:
+                warn(f"overhead {name}: no result")
+                continue
+            fig, axes = self.subplots(len(found), 0.75 + 1.4 * len(found))
+            rows = []
+            for ax, (p, data) in zip(axes[:, 0], found):
+                self.warn_stale("overhead", p, [b for b in p.benches if b in data and data[b][1]])
+                shares = [100 * m[k] for m, _ in data.values() for k in ("share_sum", "share_max") if m[k] > 0]
+                ax.set_yscale("log")
+                if shares:
+                    ax.set_ylim(min(shares) / 2, max(shares) * 2)
+                for i, b in enumerate(p.benches):
+                    if b not in data:
+                        cell = p.cells[b, PESTO]
+                        status = MISSING if cell.status == OK else cell.status
+                        self.marker(ax, i, status, PESTO)
+                        rows.append([suite, p.size, b, status] + [None] * 7)
+                        continue
+                    m, stale = data[b]
+                    mean, worst = 100 * m["share_sum"], 100 * m["share_max"]
+                    ax.bar(i, mean, 0.6, color=COLORS[PESTO])
+                    ax.plot([i - 0.3, i + 0.3], [worst] * 2, color=INK, lw=1, solid_capstyle="butt")
+                    rows.append([suite, p.size, b, OK, mean, worst, int(m["calls"]), m["ns_per_call"],
+                                 m["plain_time"], m["slowdown"], int(stale)])
+                self.bench_axis(ax, p.benches, ax is axes[-1, 0])
+                ax.yaxis.set_major_formatter(lambda y, _: f"{y:g}")
+                ax.set_ylabel("% of kernel time")
+                ax.set_title(p.size, loc="left", fontweight="bold")
+            self.legend(fig, [PESTO], [r[3] for r in rows if r[3] != OK],
+                        [(Line2D([], [], color=INK, lw=1), "slowest thread")],
+                        bars="Trahrhe functions, mean of the threads")
+            self.save(fig, "overhead", name,
+                      ["suite", "size", "bench", "status", "mean_pct", "max_thread_pct", "calls",
+                       "ns_per_call", "kernel_time_s", "instrumented_slowdown", "other_configuration"], rows)
+
+    def maxcut(self) -> None:
+        """Trahrhe's max_cut_volume() against that of gen_maxcut.py, one file per size."""
+        # pylint: disable=import-outside-toplevel
+        from matplotlib.patches import Patch
+
+        summaries = lb.scan_summaries(self.args.maxcut_dir, [])
+        found = [(p, maxcuts(p, summaries, self.config)) for p in self.panels]
+        if not any(data for _, data in found):
+            warn("maxcut: no result")
+        for p, data in found:
+            if not data:
+                continue
+            benches = [b for b in p.benches if b in data]
+            left_out = [b for b in p.benches if b not in data]
+            if left_out:
+                warn(f"maxcut {p.group} {p.size}: no data for " + ", ".join(left_out))
+            self.warn_stale("maxcut", p, [b for b in benches if data[b].stale])
+            fig, axes = self.subplots(2, 3.2)
+            top, bottom = axes[:, 0]
+            offsets, width = self.offsets(len(MAXCUT_FORMS))
+            for i, b in enumerate(benches):
+                x = data[b]
+                top.bar(i, x.ratio - 1, 0.6, bottom=1, color=MAXCUT_FORMS["trahrhe"][0])
+                top.plot([i, i], [x.low, x.high], color=INK, lw=0.8)
+                for (form, (color, _)), dx in zip(MAXCUT_FORMS.items(), offsets):
+                    bottom.bar(i + dx, 100 * x.share[form], width * 0.88, color=color)
+            top.axhline(1, color=INK, lw=0.7)
+            top.set_ylabel("Time, Trahrhe / script")
+            mean = geomean(x.ratio for x in data.values())
+            top.set_title(f"{p.size}, kernel time, geometric mean {mean:.2f}", loc="left", fontweight="bold")
+            bottom.set_yscale("log")
+            bottom.yaxis.set_major_formatter(lambda y, _: f"{y:g}")
+            bottom.set_ylabel("% of kernel time")
+            bottom.set_title(f"{p.size}, time in max_cut_volume()", loc="left", fontweight="bold")
+            self.bench_axis(top, benches, False)
+            self.bench_axis(bottom, benches, True)
+            self.legend(fig, [], [], [(Patch(color=color), text) for color, text in MAXCUT_FORMS.values()])
+            self.save(fig, "maxcut", f"{p.group}-{p.size}",
+                      ["suite", "size", "bench", "script_time_s", "trahrhe_time_s", "ratio", "ratio_low",
+                       "ratio_high", "script_maxcut_pct", "trahrhe_maxcut_pct", "other_configuration"],
+                      [[p.suite, p.size, b, *x.times.values(), x.ratio, x.low, x.high,
+                        *(100 * s for s in x.share.values()), int(x.stale)]
+                       for b, x in ((b, data[b]) for b in benches)])
+
     def scaling(self) -> None:
         """Speedup over the original sequential code against the number of threads."""
         # pylint: disable=import-outside-toplevel
@@ -1048,6 +1201,8 @@ FIGURES = {
     "tuning-curve": Figures.tuning_curve,
     "tuning-bars": Figures.tuning_bars,
     "tuning-heatmap": Figures.tuning_heatmap,
+    "overhead": Figures.overhead,
+    "maxcut": Figures.maxcut,
     "scaling": Figures.scaling,
 }
 
@@ -1062,6 +1217,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("-c", "--config", type=Path, default=article.DEFAULT_CONFIG)
     ap.add_argument("--results-dir", type=Path, help="results root (default: results_dir of the config)")
     ap.add_argument("--loadbalance-dir", type=Path, default=lb.DEFAULT_OUT)
+    ap.add_argument("--overhead-dir", type=Path, default=OVERHEAD_DIR)
+    ap.add_argument("--maxcut-dir", type=Path, default=MAXCUT_DIR)
     ap.add_argument("-s", "--suite", action="append", default=[])
     ap.add_argument("-b", "--bench", action="append", default=[], help="name or path")
     ap.add_argument("-z", "--size", action="append", default=[])

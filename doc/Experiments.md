@@ -175,11 +175,15 @@ scripts/article/plots.py tuning-curve --pluto-min-tile 8 -o export/min-tile-8
 | `tuning-curve` | share of the sweep's configurations at most X% slower than the best one, median over the benchmarks. One column per tiling and suite; `all` pools the sizes, `small` and `large` have the smallest and the largest size of each suite |
 | `tuning-bars` | the same share at 10%, for each benchmark |
 | `tuning-heatmap` | time over the first two tile parameters (best value of the others) |
+| `overhead` | share of the kernel time spent in the Trahrhe functions, from [overhead.py](Overhead.md): mean of the threads, and the thread that spends the most in them |
+| `maxcut` | the two implementations of `max_cut_volume()`, from [maxcut_eval.py](Maxcut.md): kernel time of the Trahrhe header / that of `gen_maxcut.py` (the line spans the quartiles of the runs), and the share of the kernel time spent in the function. One file per size |
 | `scaling` | speedup over the original sequential code against the number of threads, one panel per benchmark, from [another config](Reproduce.md#9-scaling) |
 
-"Pesto" is `polybench-pesto-hybrid` or `polybench-pesto-tpz`, whichever has the benchmark,
-and `npdp-pesto` (`PESTO_EXPERIMENTS` in the script); the ablations (`-atiling`,
-`-last-dim-rect`) are left out. Only date directories from
+"Pesto" is the fastest of the Pesto experiments that have the benchmark (hybrid, full
+algebraic, trapezoidal...; `PESTO_EXPERIMENTS` in the script), like `Best pesto` in the
+spreadsheet of `results.py`. Only `ablation` and `scaling` separate them. When the load balance
+or the overhead was measured on another experiment or other parameters than that one, its value
+is drawn all the same, listed on stderr and marked in the `other_configuration` column of the CSV. Only date directories from
 2026-12-14 on are read (`--since`), or from a later date for the runs of `RUN_SINCE` in
 `results.py` (`trisolv` xl2, `seidel-2d` xl). `-s -b -z --schedule` filter as above; `tuning-heatmap`
 compares with Pluto `static` unless `--schedule` is given.

@@ -9,7 +9,8 @@ Trapezoidal codes size their tiles with `max_cut_volume()`. It has two implement
 
 `scripts/maxcut_eval.py` compares them with the best parameters that the sweeps found for
 `polybench-pesto-tpz`, without a new sweep. It is separate from the article: its results go to
-`results/maxcut/`, and nothing in `scripts/article/` reads them.
+`results/maxcut/`. `scripts/article/plots.py maxcut` draws them
+([figures](Experiments.md#figures)).
 
 ```bash
 source sourceme

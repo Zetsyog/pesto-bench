@@ -204,6 +204,7 @@ some of them, name them: `./scripts/article/plots.py time speedup --since $D`. T
 | `time`, `speedup` | step 4; step 5 to mark the codes that Pluto left sequential |
 | `tuning-curve`, `tuning-bars`, `tuning-heatmap` | step 4; step 5 to leave out the same codes |
 | `ablation` | `polybench-pesto-hybrid` and `polybench-pesto-atiling` of step 4 |
+| `overhead`, `maxcut` | [step 8](#8-supporting-measurements). Skipped by `all`, with a note, without their results |
 | `scaling` | [step 9](#9-scaling). Skipped by `all`, with a note, without its results |
 | `balance` | step 5 |
 | `balance-box/time-*` | step 5, `time` variant |
@@ -220,7 +221,7 @@ To draw the figures from the recorded results instead of new ones, copy the reco
 
 ## 8. Supporting measurements
 
-These do not feed any figure.
+The first and the last one feed the figures `overhead` and `maxcut`: run step 7 again after them.
 
 **Cost of the Trahrhe functions** ([details](Overhead.md)), for the best Pesto
 configurations of step 4:
@@ -315,4 +316,4 @@ meanwhile. A new campaign can differ on these points:
 - **Ablation.** Full algebraic tiling was only recorded for xl. Remove `-z xl` from its
   command to add xl2.
 - **Not recorded.** `article.toml` also has `polybench-pesto-last-dim-rect`, which has no
-  recorded results and is in no figure. Running `run.py` without `-e` includes it.
+  recorded results. It would count as Pesto in the figures. Running `run.py` without `-e` includes it.

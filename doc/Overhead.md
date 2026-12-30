@@ -9,6 +9,7 @@ source sourceme
 scripts/article/overhead.py run -b syr2k -z xl     # one benchmark
 scripts/article/overhead.py run --skip-done        # every article run
 scripts/article/overhead.py report --format csv
+scripts/article/plots.py overhead                  # figure, see Experiments.md
 ```
 
 Use the compiler of the article runs (`CC=...`), otherwise the report says `options changed`.
