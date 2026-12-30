@@ -90,10 +90,11 @@ RECT="datamining/correlation datamining/covariance
       linear-algebra/kernels/bicg linear-algebra/kernels/doitgen linear-algebra/kernels/mvt
       linear-algebra/solvers/gramschmidt medley/deriche"
 
-# hybrid tiling, and full algebraic tiling for the ablation
+# hybrid tiling, full algebraic tiling for the ablation, and the rectangular baseline
 for b in $(echo $RECT); do
     gen default-hybrid.json  hybrid "$b/$(basename "$b").c"
     gen default-atiling.json pesto  "$b/$(basename "$b").c"
+    gen default-rect.json    rect   "$b/$(basename "$b").c"
 done
 
 # trapezoidal tiling
@@ -131,7 +132,7 @@ Look for missing sources or input files first. This must print nothing:
 
 ```bash
 ./scripts/article/run.py -n -e polybench-pesto-hybrid -e polybench-pesto-atiling \
-    -e polybench-pesto-tpz -e polybench-pluto -e npdp-pesto -e npdp-pluto | grep missing
+    -e polybench-pesto-rect -e polybench-pesto-tpz -e polybench-pluto -e npdp-pesto -e npdp-pluto | grep missing
 ```
 
 Then run each experiment. Keep the machine idle otherwise, and never run two at once:
@@ -141,6 +142,7 @@ D=$(date +%F)   # one date for the whole campaign, even if it lasts several days
 ./scripts/article/run.py --date $D --skip-done -e polybench-pesto-hybrid
 ./scripts/article/run.py --date $D --skip-done -e polybench-pesto-tpz
 ./scripts/article/run.py --date $D --skip-done -e polybench-pluto
+./scripts/article/run.py --date $D --skip-done -e polybench-pesto-rect
 ./scripts/article/run.py --date $D --skip-done -e npdp-pesto
 ./scripts/article/run.py --date $D --skip-done -e npdp-pluto
 ./scripts/article/run.py --date $D --skip-done -e polybench-pesto-atiling -z xl   # ablation
@@ -155,6 +157,7 @@ job (`tsp-add ./scripts/article/run.py ...`).
 | `polybench-pesto-hybrid` | Pesto, hybrid tiling, xl and xl2 | 9 h |
 | `polybench-pesto-tpz` | Pesto, trapezoidal tiling, xl and xl2 | 32 h |
 | `polybench-pluto` | Pluto, 3 schedules, xl and xl2 | 220 h |
+| `polybench-pesto-rect` | Pesto, rectangular baseline, 3 schedules, xl and xl2 | not recorded yet, more than 30 h |
 | `npdp-pesto` | Pesto, l and xl | 14 h |
 | `npdp-pluto` | Pluto, 3 schedules, l and xl | 67 h |
 | `polybench-pesto-atiling` | Pesto, full algebraic tiling, xl | 4 h |
@@ -201,7 +204,7 @@ some of them, name them: `./scripts/article/plots.py time speedup --since $D`. T
 
 | figure | needs |
 |---|---|
-| `time`, `speedup` | step 4; step 5 to mark the codes that Pluto left sequential |
+| `time`, `speedup` | step 4 (the rectangular baseline is drawn once it has results); step 5 to mark the codes that Pluto left sequential |
 | `tuning-curve`, `tuning-bars`, `tuning-heatmap` | step 4; step 5 to leave out the same codes |
 | `ablation` | `polybench-pesto-hybrid` and `polybench-pesto-atiling` of step 4 |
 | `overhead`, `maxcut` | [step 8](#8-supporting-measurements). Skipped by `all`, with a note, without their results |

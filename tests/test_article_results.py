@@ -46,6 +46,12 @@ suite = "pb"
 tool = "pesto"
 benchmarks = ["la/gemm", "heat-3d", "lu"]
 
+[experiment.pb-pesto-rect]
+suite = "pb"
+tool = "pesto"
+schedules = ["static", "guided, 4"]
+benchmarks = ["la/gemm", "lu"]
+
 [experiment.pb-pluto]
 suite = "pb"
 tool = "pluto"
@@ -365,7 +371,7 @@ class ResultsTest(unittest.TestCase):  # pylint: disable=too-many-public-methods
         self.assertEqual(list(sheets), ["pb xl", "pb xl2"])
         top, sub, gemm, lu, mean = sheets["pb xl"]
         self.assertEqual([c[0] for c in top if c[0]],
-                         ["Pluto static", "Pluto guided, 4", "pb-pesto", "Best pesto",
+                         ["Pluto static", "Pluto guided, 4", "pb-pesto", "Best volume-guided",
                           "Speedup over pluto static", "Speedup over pluto guided, 4"])
         self.assertEqual([c[0] for c in sub[:4]], ["Category", "Benchmark", "Time", "Best Tile Size"])
         self.assertEqual([c[0] for c in gemm[:8]], ["la", "gemm", 2.0, "32,16", 4.0, "1", 1.0, "64,8"])
@@ -380,22 +386,58 @@ class ResultsTest(unittest.TestCase):  # pylint: disable=too-many-public-methods
         self.assertIn("all timed out", lu[2][2])
         self.assertEqual(lu[6][0], "")
         self.assertEqual(lu[6][2].splitlines()[0], "no correct result")
-        self.assertEqual(lu[8][0], "")  # no best pesto, no speedup
+        self.assertEqual(lu[8][0], "")  # no best volume-guided, no speedup
         self.assertEqual(lu[9][0], "")
         self.assertEqual(mean[1][0], "Geometric mean")
         self.assertEqual(mean[9][:2], (2.0, 'of:=IF(COUNT([.J3];[.J4])=0;"";GEOMEAN([.J3];[.J4]))'))
+
+    def test_ods_rectangular_baseline(self):
+        for bench, pesto, rect, pluto in (("gemm", 1.0, 0.5, 4.0), ("lu", 1.0, 2.0, 100.0)):
+            self.write("2026-01-01", "pb-pesto", bench, time=pesto)
+            self.write("2026-01-01", "pb-pesto-rect", bench, time=rect, schedule="static")
+            self.write("2026-01-01", "pb-pluto", bench, time=pluto, schedule="static")
+        self.write("2026-01-01", "pb-pluto", "gemm", time=3.0, schedule="guided, 4")
+        self.mark_sequential("lu")
+        top, _, gemm, lu, mean = self.ods("--loadbalance-dir", str(self.dir / "lb"))["pb xl"]
+        self.assertEqual([c[0] for c in top if c[0]],
+                         ["Pluto static", "Pluto guided, 4", "pb-pesto", "Rectangular static", "Best volume-guided",
+                          "Speedup over pluto static", "Speedup over pluto guided, 4",
+                          "Speedup over rectangular static",
+                          "Rectangular static: speedup over pluto static"])
+        # the baseline is faster, but is not the best volume-guided
+        self.assertEqual([c[0] for c in gemm[10:]], [1.0, 4.0, 3.0, 0.5, 8.0])
+        self.assertEqual(gemm[10][1], 'of:=IF(COUNT([.G3])=0;"";MIN([.G3]))')
+        self.assertEqual(gemm[13][1], 'of:=IF(AND(ISNUMBER([.I3]);ISNUMBER([.K3]);[.K3]<>0);[.I3]/[.K3];"")')
+        self.assertEqual(gemm[14][1], 'of:=IF(AND(ISNUMBER([.C3]);ISNUMBER([.I3]);[.I3]<>0);[.C3]/[.I3];"")')
+        self.assertEqual([c[0] for c in lu[10:]], [1.0, 100.0, "", 2.0, 50.0])
+        # lu is sequential with Pluto: left out of the means over Pluto only
+        self.assertEqual([round(c[0], 9) for c in mean[11:]], [4.0, 3.0, 1.0, 8.0])
+        self.assertIn("Pluto", mean[11][2])
+        self.assertNotIn("Pluto", mean[13][2])
+
+    def test_ods_rectangular_without_volume_guided(self):
+        self.write("2026-01-01", "pb-pesto-rect", "gemm", time=1.0, schedule="static")
+        self.write("2026-01-01", "pb-pluto", "gemm", time=2.0, schedule="static")
+        top, _, gemm, _ = self.ods()["pb xl"]
+        self.assertEqual([c[0] for c in top if c[0]], ["Pluto static", "Rectangular static",
+                                                       "Rectangular static: speedup over pluto static"])
+        self.assertEqual(gemm[6][0], 2.0)
+
+    def mark_sequential(self, bench):
+        """A summary of loadbalance.py: Pluto static found no parallel loop."""
+        path = self.dir / "lb" / "2026-01-02" / "pb" / "xl" / "pb-pluto" / f"{bench}_static" / "summary.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({
+            "entry": {"suite": "pb", "size": "xl", "experiment": "pb-pluto", "bench": bench,
+                      "schedule": "static", "tool": "pluto"},
+            "variants": {"volume": {"error": "StepAwkLoadBalance: " + res.NO_PARALLEL_LOOP}},
+        }))
 
     def test_ods_geomean_leaves_out_sequential_codes(self):
         for bench, pluto in (("gemm", 2.0), ("heat-3d", 8.0), ("lu", 100.0)):
             self.write("2026-01-01", "pb-pesto", bench, time=1.0)
             self.write("2026-01-01", "pb-pluto", bench, time=pluto, schedule="static")
-        path = self.dir / "lb" / "2026-01-02" / "pb" / "xl" / "pb-pluto" / "lu_static" / "summary.json"
-        path.parent.mkdir(parents=True)
-        path.write_text(json.dumps({
-            "entry": {"suite": "pb", "size": "xl", "experiment": "pb-pluto", "bench": "lu",
-                      "schedule": "static", "tool": "pluto"},
-            "variants": {"volume": {"error": "StepAwkLoadBalance: " + res.NO_PARALLEL_LOOP}},
-        }))
+        self.mark_sequential("lu")
         _, _, gemm, heat, lu, mean = self.ods("--loadbalance-dir", str(self.dir / "lb"))["pb xl"]
         self.assertEqual([r[7][0] for r in (gemm, heat, lu)], [2.0, 8.0, 100.0])
         self.assertIn("sequential", lu[2][2])
@@ -427,7 +469,7 @@ class ResultsTest(unittest.TestCase):  # pylint: disable=too-many-public-methods
         self.write("2026-01-01", "pb-pluto", "lu", schedule="static", time=2.0)
         self.write("2026-01-01", "pb-pesto", "lu", timeouts=4, timeout=7)
         _, _, gemm, lu, _ = self.ods()["pb xl"]
-        # category, bench, pluto (time, size), pesto (time, size), best pesto, speedup
+        # category, bench, pluto (time, size), pesto (time, size), best volume-guided, speedup
         self.assertEqual([gemm[i][0] for i in (2, 4, 6, 7)], [">10 s", 2.0, 2.0, ""])
         self.assertEqual([lu[i][0] for i in (2, 4, 6, 7)], [2.0, ">7 s", "", ""])
 

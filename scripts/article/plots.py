@@ -41,7 +41,8 @@ MAXCUT_DIR = article.ROOT / "results" / "maxcut"  # maxcut_eval.py
 SCALING_CONFIG = article.ROOT / "experiments" / "scaling.toml"
 PESTO = "pesto"
 HYBRID, ATILING = "-pesto-hybrid", "-pesto-atiling"  # ablation
-# Experiments drawn as "Pesto": the fastest one, as "Best pesto" in the spreadsheet of results.py
+# Experiments drawn as "Pesto": the fastest one, as "Best volume-guided" in the spreadsheet
+# of results.py. The rectangular baseline (res.RECTANGULAR) is not one of them
 PESTO_EXPERIMENTS = ("-pesto", HYBRID, "-pesto-tpz", ATILING, "-pesto-last-dim-rect")
 SCALING_EXPERIMENTS = ("-pesto", HYBRID, "-pesto-tpz")  # scaling draws ATILING apart
 ORIGINAL = "-sequential"  # scaling: the original code on one thread
@@ -62,6 +63,8 @@ HEATMAP_BENCHES = ("syr2k", "jacobi-2d", "nw")
 # One colour per version in every figure, of increasing lightness (greyscale print)
 COLORS = {PESTO: "#2450b5", "static": "#e0662a", "dynamic": "#1fae8c", "guided": "#e2a41c"}
 OTHER_COLOR = "#8a8a8a"
+RECT = "rect "  # versions of the rectangular baseline: "rect static", hatched in the colour of "static"
+RECT_HATCH = "//////"
 # maxcut: (colour, legend) of the implementations of max_cut_volume()
 MAXCUT_FORMS = {"script": (COLORS[PESTO], "gen_maxcut.py"), "trahrhe": ("#7fa0ea", "Trahrhe header")}
 # scaling: (colour, line, marker) of each version
@@ -96,7 +99,8 @@ class Cell:
 
 @dataclass
 class Panel:
-    """The benchmarks of one suite, tiling and size; versions are "pesto" and Pluto's schedules."""
+    """The benchmarks of one suite, tiling and size; versions are "pesto", Pluto's
+    schedules, and those of the rectangular baseline after RECT once it has a result."""
 
     suite: str
     size: str
@@ -164,6 +168,8 @@ def load_panels(config: dict, args: argparse.Namespace,
             version = PESTO
         elif experiments[experiment]["tool"] == "pluto" and schedule:
             version = schedule
+        elif experiment.endswith(res.RECTANGULAR) and schedule:
+            version = RECT + schedule
         else:
             continue
         cell, key = cell_of(e), (suite, size, bench, version)
@@ -189,11 +195,14 @@ def load_panels(config: dict, args: argparse.Namespace,
         versions = [PESTO] + list(sconf.get("pluto_schedules", []))
         for tiling in (*TILINGS.values(), ""):
             group = [b for b in ordered if tiling_of.get(b, "") == tiling]
+            measured = {v for s, _, b, v in found if s == suite and b in group and v.startswith(RECT)}
+            # every schedule, in every size: the sizes of a group are drawn together
+            baseline = [RECT + s for s in versions[1:]] if measured else []
             for size in sorted(sconf.get("sizes", {}), key=size_rank):
                 if group and not (args.size and size not in args.size):
                     cells = {(b, v): found.get((suite, size, b, v), Cell())
-                             for b in group for v in versions}
-                    panels.append(Panel(suite, size, versions, group, cells, tiling))
+                             for b in group for v in versions + baseline}
+                    panels.append(Panel(suite, size, versions + baseline, group, cells, tiling))
     return panels
 
 
@@ -210,7 +219,8 @@ def geomean(values: Iterable[float]) -> Optional[float]:
 
 
 def speedups(panel: Panel, schedule: str) -> dict[str, float]:
-    """T_pluto / T_pesto (above 1: Pesto is faster) of the benchmarks where both have a time."""
+    """T_schedule / T_pesto (above 1: Pesto is faster) of the benchmarks where both have a time;
+    schedule: a version of Pluto or of the rectangular baseline."""
     out = {}
     for b in panel.benches:
         pesto, pluto = panel.cells[b, PESTO], panel.cells[b, schedule]
@@ -535,10 +545,19 @@ class Figures:
             out += [(f"{group}-{p.size}", p.suite, [p]) for p in panels]
         return out
 
-    def versions(self, panel: Panel) -> list[str]:
-        """Pesto and the selected schedules."""
+    def versions(self, panel: Panel, rectangular: bool = False) -> list[str]:
+        """Pesto and the selected schedules, of Pluto and, if asked, of the rectangular baseline."""
         return [v for v in panel.versions
-                if v == PESTO or not self.args.schedule or v in self.args.schedule]
+                if (rectangular or not v.startswith(RECT))
+                and (v == PESTO or not self.args.schedule or v.removeprefix(RECT) in self.args.schedule)]
+
+    @staticmethod
+    def fill(version: str) -> dict[str, Any]:
+        """Colour of the bars of a version, hatched for the rectangular baseline."""
+        style: dict[str, Any] = {"facecolor": color_of(version)}
+        if version.startswith(RECT):
+            style |= {"hatch": RECT_HATCH, "edgecolor": "white", "linewidth": 0}
+        return style
 
     def save(self, fig: Any, kind: str, name: str, header: list[str], rows: list[list]) -> None:
         """Write <kind>/<name>.pdf and its values, <kind>/data/<name>.csv."""
@@ -589,14 +608,14 @@ class Figures:
     @staticmethod
     def marker(ax: Any, x: float, status: str, version: str, y: float = 0.045) -> None:
         """Why there is no bar, at the height y (fraction of the axes)."""
-        color = COLORS.get(version, OTHER_COLOR)
+        color = color_of(version)
         ax.plot([x], [y], MARKERS[status], transform=ax.get_xaxis_transform(), ms=2.6, color=color,
                 mfc="none" if status in HOLLOW else color, mew=0.7, clip_on=False, zorder=4)
 
     @staticmethod
     def above(ax: Any, x: float, y: float, version: str) -> None:
         """Marker over the bar of a code that is not parallelized."""
-        ax.plot([x], [y], MARKERS[SEQUENTIAL], ms=2.6, color=COLORS.get(version, OTHER_COLOR),
+        ax.plot([x], [y], MARKERS[SEQUENTIAL], ms=2.6, color=color_of(version),
                 mfc="none", mew=0.7, zorder=4)
 
     def legend(self, fig: Any, versions: list[str], statuses: Iterable[str],
@@ -607,7 +626,7 @@ class Figures:
         from matplotlib.patches import Patch
 
         handles: list[Any] = [
-            Patch(color=COLORS.get(v, OTHER_COLOR), label=bars.format(v) if bars else label(v))
+            Patch(**self.fill(v), label=bars.format(label(v)) if bars else label(v))
             for v in versions
         ]
         used = set(statuses)
@@ -633,7 +652,7 @@ class Figures:
         from matplotlib.lines import Line2D
 
         for name, suite, panels in self.files():
-            versions = self.versions(panels[0])
+            versions = self.versions(panels[0], rectangular=True)
             fig, axes = self.subplots(len(panels), 0.75 + 1.55 * len(panels))
             offsets, width = self.offsets(len(versions))
             rows, statuses, noisy = [], [], False
@@ -651,7 +670,7 @@ class Figures:
                             statuses.append(c.status)
                             self.marker(ax, i + dx, c.status, v)
                             continue
-                        ax.bar(i + dx, c.time, width * 0.88, color=COLORS.get(v, OTHER_COLOR))
+                        ax.bar(i + dx, c.time, width * 0.88, **self.fill(v))
                         if c.sequential:
                             statuses.append(SEQUENTIAL)
                             self.above(ax, i + dx, c.time * 1.35, v)
@@ -670,12 +689,13 @@ class Figures:
                       rows)
 
     def speedup(self) -> None:
-        """Speedup of Pesto over each Pluto schedule."""
+        """Speedup of Pesto over each schedule of Pluto and of the rectangular baseline."""
         # pylint: disable=import-outside-toplevel
         from matplotlib.ticker import LogLocator
 
         for name, suite, panels in self.files():
-            schedules = [v for v in self.versions(panels[0]) if v != PESTO]
+            schedules = [v for v in self.versions(panels[0], rectangular=True) if v != PESTO]
+            baseline = any(s.startswith(RECT) for s in schedules)
             fig, axes = self.subplots(len(panels), 0.75 + 1.55 * len(panels))
             offsets, width = self.offsets(len(schedules))
             rows, pluto_status, pesto_status = [], [], []
@@ -700,7 +720,7 @@ class Figures:
                             pluto_status.append(status)
                             self.marker(ax, i + dx, status, s, y=0.955)
                         if x is not None:
-                            ax.bar(i + dx, x - 1, width * 0.88, bottom=1, color=COLORS.get(s, OTHER_COLOR))
+                            ax.bar(i + dx, x - 1, width * 0.88, bottom=1, **self.fill(s))
                             if sequential:
                                 pluto_status.append(SEQUENTIAL)
                                 self.above(ax, i + dx, max(x, 1) * 1.2, s)
@@ -708,7 +728,7 @@ class Figures:
                 for s, dx in zip(schedules, offsets):
                     if means[s] is None:
                         continue
-                    ax.bar(last + dx, means[s] - 1, width * 0.88, bottom=1, color=COLORS.get(s, OTHER_COLOR))
+                    ax.bar(last + dx, means[s] - 1, width * 0.88, bottom=1, **self.fill(s))
                     rows.append([suite, p.size, f"geomean (n={len(parallel[s])})", s, means[s], "", "", ""])
                     left_out = [b for b in p.benches if b not in parallel[s]]
                     if left_out:
@@ -720,27 +740,32 @@ class Figures:
                 ax.yaxis.set_major_formatter(lambda y, _: f"{y:g}")
                 ax.yaxis.set_minor_locator(self.plt.NullLocator())
                 ax.set_title(p.size, loc="left", fontweight="bold")
-                ax.set_title("geomean: " + ", ".join(
-                    f"{s} {m:.2f} (n={len(parallel[s])})" for s, m in means.items() if m is not None
-                ), loc="right", x=0.995, color=MUTED, fontsize=7)
-                ax.set_ylabel("Speedup of Pesto")
-            self.legend(fig, schedules, [], bars="vs Pluto {}", extra=self.failure_handles(
-                pluto_status, pesto_status))
+                lines = []
+                for prefix, who in (("", "Pluto"), (RECT, "rectangular")):
+                    texts = [f"{s.removeprefix(RECT)} {m:.2f} (n={len(parallel[s])})" for s, m in means.items()
+                             if m is not None and s.startswith(RECT) == bool(prefix)]
+                    if texts:
+                        lines.append(f"geomean{f' vs {who}' if baseline else ''}: " + ", ".join(texts))
+                ax.set_title("\n".join(lines), loc="right", x=0.995, color=MUTED, fontsize=7)
+                ax.set_ylabel("Volume-guided speedup")
+            self.legend(fig, schedules, [], bars="vs {}", extra=self.failure_handles(
+                pluto_status, pesto_status, "Baseline" if baseline else "Pluto"))
             self.save(fig, "speedup", name,
-                      ["suite", "size", "bench", "pluto_schedule", "speedup", "pesto_status", "pluto_status",
-                       "pluto_not_parallelized"],
+                      ["suite", "size", "bench", "baseline", "speedup", "pesto_status", "baseline_status",
+                       "baseline_not_parallelized"],
                       rows)
 
     @staticmethod
-    def failure_handles(pluto: Iterable[str], pesto: Iterable[str]) -> list[tuple[Any, str]]:
-        """Legend of the markers of a speedup: Pluto's at the top, Pesto's at the bottom."""
+    def failure_handles(pluto: Iterable[str], pesto: Iterable[str], other: str) -> list[tuple[Any, str]]:
+        """Legend of the markers of a speedup: those of the other version at the top, Pesto's at
+        the bottom."""
         # pylint: disable=import-outside-toplevel
         from matplotlib.lines import Line2D
 
         return [
             (Line2D([], [], ls="", marker=MARKERS[s], ms=3.5, color=color, mew=0.8,
                     mfc="none" if s in HOLLOW else color), f"{who} {s}" + (" (not in geomean)" if s == SEQUENTIAL else ""))
-            for who, color, used in (("Pluto", MUTED, set(pluto)), ("Pesto", COLORS[PESTO], set(pesto)))
+            for who, color, used in ((other, MUTED, set(pluto)), ("Volume-guided", COLORS[PESTO], set(pesto)))
             for s in MARKERS if s in used
         ]
 
@@ -1172,7 +1197,7 @@ class Figures:
         fig.supylabel("Speedup over the sequential code", fontsize=7)
         handles = [
             Line2D([], [], color=LINES[v][0], ls=LINES[v][1], marker=LINES[v][2], ms=3, mew=0, lw=1.2,
-                   label=label(v))
+                   label="Pesto" if v == PESTO else label(v))
             for v in LINES if any(v in s.cells for s in found)
         ]
         handles.append(Line2D([], [], color=MUTED, lw=0.8, ls=(0, (1, 2)), label="ideal"))
@@ -1189,7 +1214,14 @@ def label(version: str) -> str:
     """Legend text of a version."""
     if version == FULL_ALGEBRAIC:
         return "Pesto, full algebraic"
-    return "Pesto" if version == PESTO else f"Pluto {version}"
+    if version.startswith(RECT):
+        return f"Pesto, rectangular {version.removeprefix(RECT)}"
+    return "Pesto, volume-guided" if version == PESTO else f"Pluto {version}"
+
+
+def color_of(version: str) -> str:
+    """Colour of a version: that of its schedule for the rectangular baseline."""
+    return COLORS.get(version.removeprefix(RECT), OTHER_COLOR)
 
 
 FIGURES = {

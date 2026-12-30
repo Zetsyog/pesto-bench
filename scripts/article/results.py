@@ -59,6 +59,7 @@ RUN_SINCE = {
     # 1% faster on 2026-12-14, with the same tile sizes, but before the last campaign
     ("polybench", "xl", "polybench-pesto-tpz", "seidel-2d"): "2026-12-24",
 }
+RECTANGULAR = "-pesto-rect"  # experiments of the rectangular baseline, never the best volume-guided
 ARTICLE_SINCE = "2026-12-14"  # older runs used older Pesto sources
 LEGEND = {
     "*": "interrupted run (partial results)",
@@ -618,26 +619,28 @@ def ods_time_cells(e: Optional[Entry], noise: float) -> list:
     return [ods.Cell(f">{r.timeout} s" if timed_out else None, note="\n".join(notes)), ods.Cell()]
 
 
-def ods_geomean_row(rows: list, used: dict[int, list[int]], first: int) -> list:
-    """Geometric mean of each speedup column (from column first) over the rows used."""
+def ods_geomean_row(rows: list, used: list[tuple[list[int], bool]], first: int) -> list:
+    """Geometric mean of each speedup column (from column first): its rows, and whether it is
+    over Pluto."""
     row = [ods.Cell(), ods.Cell("Geometric mean")] + [ods.Cell() for _ in range(first - 2)]
-    for col, lines in enumerate(used.values(), first):
+    for col, (lines, over_pluto) in enumerate(used, first):
         values = [rows[n][col].value for n in lines]
         values = [v for v in values if isinstance(v, (int, float))]
         refs = ";".join(ods.ref(col, n) for n in lines)
         row.append(ods.Cell(
             statistics.geometric_mean(values) if values else "", style="speedup",
             formula=f'IF(COUNT({refs})=0;"";GEOMEAN({refs}))' if refs else None,
-            note=f"over {len(values)} benchmarks: those where both have a time and Pluto "
-            "found a parallel loop",
+            note=f"over {len(values)} benchmarks: those where both have a time"
+            + (" and Pluto found a parallel loop" if over_pluto else ""),
         ))
     return row
 
 
 def ods_sheets(entries: list[Entry], config: dict, order: Order, noise: float) -> list:
     """One sheet per suite and size: a row per benchmark, Time and Best Tile Size per
-    experiment (and schedule for Pluto), then Best pesto and the speedups as formulas, and
-    their geometric means."""
+    experiment (and schedule for Pluto), then as formulas Best volume-guided (every Pesto
+    experiment but the rectangular baseline), its speedups over Pluto and over the baseline, those
+    of the baseline over Pluto with the same schedule, and their geometric means."""
     sheets = []
     for suite in sorted({e.key[0] for e in entries}, key=lambda s: order("suite", s)):
         mine = [e for e in entries if e.key[0] == suite]
@@ -652,11 +655,21 @@ def ods_sheets(entries: list[Entry], config: dict, order: Order, noise: float) -
             exp, schedule = col
             if tools[exp] == "pluto" and schedule:
                 return f"Pluto {schedule}" if n_pluto_exps == 1 else f"{exp} {schedule}"
+            if exp.endswith(RECTANGULAR) and schedule:
+                return f"Rectangular {schedule}"
             return exp + (f" {schedule}" if schedule else "")
 
         pluto_cols = [i for i, c in enumerate(columns) if tools[c[0]] == "pluto"]
-        pesto_cols = [i for i, c in enumerate(columns) if tools[c[0]] != "pluto"]
-        summary = bool(pluto_cols and pesto_cols)
+        rect_cols = [i for i, c in enumerate(columns) if c[0].endswith(RECTANGULAR)]
+        guided_cols = [i for i, c in enumerate(columns) if i not in pluto_cols + rect_cols]
+        summary = bool(guided_cols and pluto_cols + rect_cols)
+        best_col = 2 + 2 * len(columns)
+        first_speedup = best_col + summary
+        # speedup columns: (title, slower column, faster column or None for the best volume-guided)
+        speedups = [(f"Speedup over {label(columns[i]).lower()}", i, None)
+                    for i in pluto_cols + rect_cols if summary]
+        speedups += [(f"{label(columns[r])}: speedup over {label(columns[i]).lower()}", i, r)
+                     for r in rect_cols for i in pluto_cols if columns[r][1] == columns[i][1]]
         category = categories(config, suite)
 
         for size in sorted({e.key[1] for e in mine}, key=lambda z: order("size", z)):
@@ -667,41 +680,38 @@ def ods_sheets(entries: list[Entry], config: dict, order: Order, noise: float) -
             for col in columns:
                 top.append(ods.Cell(label(col), span=2, style="header"))
                 sub += [ods.Cell("Time", style="header"), ods.Cell("Best Tile Size", style="header")]
-            if summary:
-                top += [ods.Cell("Best pesto", style="header")]
-                top += [ods.Cell(f"Speedup over {label(columns[i]).lower()}", style="header")
-                        for i in pluto_cols]
-                sub += [ods.Cell(style="header") for _ in range(1 + len(pluto_cols))]
+            titles = ["Best volume-guided"] * summary + [title for title, _, _ in speedups]
+            top += [ods.Cell(title, style="header") for title in titles]
+            sub += [ods.Cell(style="header") for _ in titles]
             rows = [top, sub]
-            parallel: dict[int, list[int]] = {i: [] for i in pluto_cols}  # rows of the means
+            used: list[tuple[list[int], bool]] = [([], i in pluto_cols) for _, i, _ in speedups]
             for bench in benches:
                 n = len(rows)
                 row = [ods.Cell(category.get(bench, suite)), ods.Cell(bench)]
                 for col in columns:
                     row += ods_time_cells(cells.get((bench, col)), noise)
+                time_col = lambda i: 2 + 2 * i  # noqa: E731
                 if summary:
-                    time_col = lambda i: 2 + 2 * i  # noqa: E731
-                    pesto = [row[time_col(i)].value for i in pesto_cols]
-                    pesto = [v for v in pesto if isinstance(v, (int, float))]
-                    best = min(pesto) if pesto else ""
-                    refs = ";".join(ods.ref(time_col(i), n) for i in pesto_cols)
-                    best_col = 2 + 2 * len(columns)
-                    row.append(ods.Cell(best, formula=f'IF(COUNT({refs})=0;"";MIN({refs}))'))
-                    b = ods.ref(best_col, n)
-                    for i in pluto_cols:
-                        p = ods.ref(time_col(i), n)
-                        pv = row[time_col(i)].value
-                        ok = isinstance(pv, (int, float)) and best != "" and best != 0
-                        entry = cells.get((bench, columns[i]))
-                        if not (entry and entry.sequential):
-                            parallel[i].append(n)
-                        row.append(ods.Cell(
-                            pv / best if ok else "", style="speedup",
-                            formula=f'IF(AND(ISNUMBER({p});ISNUMBER({b});{b}<>0);{p}/{b};"")',
-                        ))
+                    guided = [row[time_col(i)].value for i in guided_cols]
+                    guided = [v for v in guided if isinstance(v, (int, float))]
+                    refs = ";".join(ods.ref(time_col(i), n) for i in guided_cols)
+                    row.append(ods.Cell(min(guided) if guided else "",
+                                        formula=f'IF(COUNT({refs})=0;"";MIN({refs}))'))
+                for (_, slow, fast), (lines, _) in zip(speedups, used):
+                    fast_col = best_col if fast is None else time_col(fast)
+                    p, b = ods.ref(time_col(slow), n), ods.ref(fast_col, n)
+                    pv, bv = row[time_col(slow)].value, row[fast_col].value
+                    ok = isinstance(pv, (int, float)) and isinstance(bv, (int, float)) and bv != 0
+                    entry = cells.get((bench, columns[slow]))
+                    if not (entry and entry.sequential):
+                        lines.append(n)
+                    row.append(ods.Cell(
+                        pv / bv if ok else "", style="speedup",
+                        formula=f'IF(AND(ISNUMBER({p});ISNUMBER({b});{b}<>0);{p}/{b};"")',
+                    ))
                 rows.append(row)
-            if summary:
-                rows.append(ods_geomean_row(rows, parallel, 3 + 2 * len(columns)))
+            if speedups:
+                rows.append(ods_geomean_row(rows, used, first_speedup))
             sheets.append(ods.Sheet(ods.sheet_name(f"{suite} {size}"), rows))
     return sheets
 

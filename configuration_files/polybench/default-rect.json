@@ -1,0 +1,30 @@
+{
+    "passes": [
+        {
+            "uuid": "pluto",
+            "options": {
+                "tile": true,
+                "parallel": true,
+                "prevector": true,
+                "intratileopt": true,
+                "unrolljam": false,
+                "identity": false,
+                "silent": true
+            }
+        },
+        {
+            "uuid": "param-tiling",
+            "gen-trahrhe": false,
+            "types": [
+                "rectangular"
+            ]
+        },
+        {
+            "uuid": "clast-custom-vec-pragma",
+            "pragma": "GCC ivdep"
+        },
+        {
+            "uuid": "codegen-cloog"
+        }
+    ]
+}

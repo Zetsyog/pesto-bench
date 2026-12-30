@@ -1,6 +1,7 @@
-"""scripts/article/plots.py: the values behind the figures (nothing is drawn)."""
+"""scripts/article/plots.py: the values behind the figures (almost nothing is drawn)."""
 
 import contextlib
+import csv
 import importlib.util
 import io
 import json
@@ -43,6 +44,12 @@ benchmarks = ["la/gemm"]
 suite = "pb"
 tool = "pesto"
 benchmarks = ["st/heat"]
+
+[experiment.pb-pesto-rect]
+suite = "pb"
+tool = "pesto"
+schedules = ["static", "dynamic"]
+benchmarks = ["la/gemm", "la/lu"]
 
 [experiment.pb-pluto]
 suite = "pb"
@@ -135,7 +142,55 @@ class PlotsTest(unittest.TestCase):
         """The spreadsheet takes the best of all of them."""
         experiments = plots.article.load_config(plots.article.DEFAULT_CONFIG)["experiment"]
         self.assertEqual([n for n, e in experiments.items()
-                          if e["tool"] == "pesto" and not plots.is_pesto(n, e)], [])
+                          if e["tool"] == "pesto" and not plots.is_pesto(n, e)], ["polybench-pesto-rect"])
+
+    def test_rectangular_baseline_is_apart(self):
+        """Drawn beside Pesto, never as Pesto, and only where some size of the group was measured."""
+        self.write("pb-pesto-hybrid", "gemm", 1.0)
+        self.write("pb-pluto", "gemm", 4.0, schedule="static")
+        self.assertEqual(self.panel().versions, ["pesto", "static", "dynamic"])
+        self.write("pb-pesto-rect", "gemm", 0.5, schedule="static")
+        p = self.panel()
+        self.assertEqual(p.versions, ["pesto", "static", "dynamic", "rect static", "rect dynamic"])
+        self.assertEqual((p.cells["gemm", "pesto"].time, p.cells["gemm", "static"].time), (1.0, 4.0))
+        self.assertEqual(plots.speedups(p, "rect static"), {"gemm": 0.5})
+        self.assertEqual(p.cells["gemm", "rect dynamic"].status, plots.MISSING)
+        self.assertEqual(self.panel(tiling="tpz").versions, ["pesto", "static", "dynamic"])
+        args = plots.parse_args(["time"])
+        self.assertEqual({len(q.versions) for q in plots.load_panels(self.config, args) if q.tiling == "rect"}, {5})
+
+    def test_versions_of_a_figure(self):
+        self.write("pb-pesto-rect", "gemm", 0.5, schedule="static")
+        fig = plots.Figures.__new__(plots.Figures)
+        fig.args = plots.parse_args(["time"])
+        p = self.panel()
+        self.assertEqual(fig.versions(p), ["pesto", "static", "dynamic"])
+        self.assertEqual(fig.versions(p, rectangular=True), p.versions)
+        fig.args = plots.parse_args(["time", "--schedule", "static"])
+        self.assertEqual(fig.versions(p, rectangular=True), ["pesto", "static", "rect static"])
+
+    def test_labels(self):
+        self.assertEqual([plots.label(v) for v in ("pesto", "rect static", "static")],
+                         ["Pesto, volume-guided", "Pesto, rectangular static", "Pluto static"])
+
+    @unittest.skipUnless(importlib.util.find_spec("matplotlib"), "needs matplotlib")
+    def test_time_and_speedup_draw_the_baseline(self):
+        self.write("pb-pesto-hybrid", "gemm", 1.0)
+        self.write("pb-pluto", "gemm", 4.0, schedule="static")
+        self.write("pb-pesto-rect", "gemm", 2.0, schedule="static")
+        out = self.dir / "out"
+        config = self.dir / "c.toml"
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(plots.main(["time", "speedup", "-c", str(config), "-z", "xl", "-b", "gemm",
+                                         "--loadbalance-dir", str(self.dir / "lb"), "-o", str(out)]), 0)
+        rows = {}
+        for kind in ("time", "speedup"):
+            with (out / kind / "data" / "pb-rect-xl.csv").open(encoding="utf-8") as f:
+                rows[kind] = list(csv.DictReader(f))
+        self.assertEqual({r["version"]: r["time_s"] for r in rows["time"]},
+                         {"pesto": "1.0", "static": "4.0", "dynamic": "", "rect static": "2.0", "rect dynamic": ""})
+        self.assertEqual({r["baseline"]: r["speedup"] for r in rows["speedup"] if r["bench"] == "gemm"},
+                         {"static": "4.0", "dynamic": "", "rect static": "2.0", "rect dynamic": ""})
 
     @staticmethod
     def summary(exp, params=None, **content):

@@ -100,6 +100,8 @@ class RealConfigTest(unittest.TestCase):
         self.assertEqual(by_exp["polybench-pesto-hybrid"], 2 * len(exps["polybench-pesto-hybrid"]["benchmarks"]))
         self.assertEqual(by_exp["polybench-pesto-atiling"],
                          2 * len(exps["polybench-pesto-atiling"]["benchmarks"]))
+        self.assertEqual(exps["polybench-pesto-rect"]["benchmarks"], exps["polybench-pesto-hybrid"]["benchmarks"])
+        self.assertEqual(by_exp["polybench-pesto-rect"], 2 * 3 * 16)
         self.assertEqual(by_exp["polybench-pluto"], 2 * 3 * len(exps["polybench-pluto"]["benchmarks"]))
         self.assertEqual(by_exp["npdp-pluto"], 2 * 3 * 9)
         self.assertEqual(len(runs), sum(by_exp.values()))
@@ -135,6 +137,21 @@ class RealConfigTest(unittest.TestCase):
         self.assertNotIn("DIV2", params(atax.argv))
         deriche = self.one(experiments=["polybench-pesto-atiling"], benches=["deriche"], sizes=["xl"])
         self.assertNotIn("DIV2", params(deriche.argv))
+
+    def test_polybench_pesto_rect_command(self):
+        """Tile sizes at every level: the ranges and the schedules of Pluto."""
+        exp = "polybench-pesto-rect"
+        runs = expand(self.config, experiments=[exp], benches=["gemm"], sizes=["xl2"])
+        self.assertEqual([option(r.argv, "--force-omp-schedule") for r in runs], ["static", "dynamic", "guided"])
+        sizes = "[2,512,pow2]"
+        for r in runs:
+            self.assertEqual(r.argv[3], "/pb/linear-algebra/blas/gemm/gemm.rect.c")
+            self.assertEqual(params(r.argv), {"DIV0": sizes, "DIV1": sizes, "DIV2": sizes})
+            self.assertNotIn("--pluto", r.argv)
+        self.assertTrue(runs[1].json.as_posix().endswith("/xl2/polybench-pesto-rect/gemm_dynamic.json"))
+        for bench in ("atax", "deriche"):
+            for r in expand(self.config, experiments=[exp], benches=[bench], sizes=["xl"]):
+                self.assertEqual(params(r.argv), {"DIV0": sizes, "DIV1": sizes})
 
     def test_polybench_pesto_last_dim_rect_command(self):
         exp = "polybench-pesto-last-dim-rect"

@@ -113,6 +113,19 @@ for b in datamining/correlation datamining/covariance \
 done
 ```
 
+**`<bench>.rect.c`**: the sources finetuned by the `polybench-pesto-rect`
+experiment, a baseline with rectangular tiles at every level, as Pluto.
+
+```bash
+for b in datamining/correlation datamining/covariance \
+         linear-algebra/blas/{gemm,gemver,gesummv,syr2k,syrk,trmm} \
+         linear-algebra/kernels/{2mm,3mm,atax,bicg,doitgen,mvt} \
+         linear-algebra/solvers/gramschmidt \
+         medley/deriche; do
+    gen default-rect.json rect "$b/$(basename "$b").c"
+done
+```
+
 **`<bench>.tpz.c`**: the sources finetuned by the `polybench-pesto-tpz`
 experiment (trapezoidal tiling):
 

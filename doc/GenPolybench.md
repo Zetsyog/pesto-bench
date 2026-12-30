@@ -19,6 +19,7 @@ stops at the first one that fails. Remove the outputs with
   - [Algebraic tiling (`<bench>.pesto.c`)](#algebraic-tiling-benchpestoc)
   - [Hybrid tiling (`<bench>.hybrid.c`)](#hybrid-tiling-benchhybridc)
   - [Algebraic tiling with a rectangular innermost loop (`<bench>.ldr.c`)](#algebraic-tiling-with-a-rectangular-innermost-loop-benchldrc)
+  - [Rectangular tiling (`<bench>.rect.c`)](#rectangular-tiling-benchrectc)
   - [Trapezoidal tiling (`<bench>.tpz.c`)](#trapezoidal-tiling-benchtpzc)
 
 ## Setup
@@ -79,6 +80,23 @@ for b in datamining/correlation datamining/covariance \
          linear-algebra/solvers/gramschmidt \
          medley/deriche; do
     gen default-last-dim-rect.json ldr "$b/$(basename "$b").c"
+done
+```
+
+## Rectangular tiling (`<bench>.rect.c`)
+
+Parametric rectangular tiles at every level: every `DIVk` is a tile size, as in Pluto, not a
+number of tiles. There is no Trahrhe header. These are the sources of the
+`polybench-pesto-rect` experiment, the baseline that has the tiling of Pluto and the code
+generator of Pesto.
+
+```bash
+for b in datamining/correlation datamining/covariance \
+         linear-algebra/blas/{gemm,gemver,gesummv,syr2k,syrk,trmm} \
+         linear-algebra/kernels/{2mm,3mm,atax,bicg,doitgen,mvt} \
+         linear-algebra/solvers/gramschmidt \
+         medley/deriche; do
+    gen default-rect.json rect "$b/$(basename "$b").c"
 done
 ```
 
