@@ -17,6 +17,7 @@ import functools
 import importlib.util
 import json
 import math
+import re
 import statistics
 import sys
 import tomllib
@@ -35,10 +36,13 @@ article = res.article  # scripts/article/run.py
 
 SINCE = res.ARTICLE_SINCE
 DEFAULT_OUT = article.ROOT / "export" / "article"
+SCALING_CONFIG = article.ROOT / "experiments" / "scaling.toml"
 PESTO = "pesto"
 # Experiments drawn as "Pesto". The others (atiling, last-dim-rect...) are ablations: left out
 PESTO_EXPERIMENTS = ("-pesto", "-pesto-hybrid", "-pesto-tpz")
 HYBRID, ATILING = "-pesto-hybrid", "-pesto-atiling"  # ablation
+ORIGINAL = "-sequential"  # scaling: the original code on one thread
+FULL_ALGEBRAIC = "full algebraic"  # scaling: version of the ATILING experiments
 # Tiling of the benchmarks listed by these experiments. Each one has its own figures
 TILINGS = {HYBRID: "rect", "-pesto-tpz": "tpz"}
 
@@ -55,6 +59,12 @@ HEATMAP_BENCHES = ("syr2k", "jacobi-2d", "nw")
 # One colour per version in every figure, of increasing lightness (greyscale print)
 COLORS = {PESTO: "#2450b5", "static": "#e0662a", "dynamic": "#1fae8c", "guided": "#e2a41c"}
 OTHER_COLOR = "#8a8a8a"
+# scaling: (colour, line, marker) of each version
+LINES = {
+    PESTO: (COLORS[PESTO], "-", "o"), FULL_ALGEBRAIC: ("#7fa0ea", "-", "D"),
+    "static": (COLORS["static"], "--", "s"), "dynamic": (COLORS["dynamic"], "-.", "v"),
+    "guided": (COLORS["guided"], ":", "P"),
+}
 INK, MUTED, GRID = "#191919", "#666666", "#dddddd"
 SUITE_NAMES = {"polybench": "PolyBench", "npdp": "NPDP"}
 TILING_NAMES = {"rect": "rectangular", "tpz": "trapezoidal"}
@@ -209,6 +219,68 @@ def ablation(config: dict, args: argparse.Namespace) -> list[tuple[Panel, dict[s
                  if MISSING not in (hybrid.cells[b, PESTO].status, full.cells[b, PESTO].status)}
         if cells:
             out.append((hybrid, cells))
+    return out
+
+
+@dataclass
+class Scaling:
+    """One benchmark of the scaling experiment, on every thread count."""
+
+    suite: str
+    bench: str
+    sequential: float  # time of the original code on one thread
+    cells: dict[str, dict[int, Cell]]  # version -> threads -> cell
+
+    def speedup(self, version: str, threads: int) -> Optional[float]:
+        """T_sequential / T_version, None without a time."""
+        time = self.cells[version][threads].time
+        return self.sequential / time if time else None
+
+
+def threads_of(size: str) -> Optional[int]:
+    """Thread count of a size of scaling.toml (t16 -> 16), None for a dataset size."""
+    m = re.fullmatch(r"t(\d+)", size)
+    return int(m[1]) if m else None
+
+
+def scaling_source(config: dict, args: argparse.Namespace) -> tuple[dict, argparse.Namespace]:
+    """The config whose sizes are thread counts: --config if it is one, else SCALING_CONFIG.
+    --results-dir and --size are about --config, so they do not apply to SCALING_CONFIG."""
+    sizes = [z for suite in config.get("suite", {}).values() for z in suite.get("sizes", {})]
+    if sizes and all(threads_of(z) for z in sizes):
+        return config, args
+    return (article.load_config(SCALING_CONFIG),
+            argparse.Namespace(**{**vars(args), "results_dir": None, "size": []}))
+
+
+def scalings(config: dict, args: argparse.Namespace) -> list[Scaling]:
+    """The benchmarks that have a sequential time and a result on some thread count."""
+    everything = argparse.Namespace(**{**vars(args), "size": []})  # the reference is only in t1
+    reference = {
+        (p.suite, b): p.cells[b, PESTO].time for p in load_panels(config, everything, (ORIGINAL,))
+        for b in p.benches if p.cells[b, PESTO].time
+    }
+    found: dict[tuple[str, str], dict[str, dict[int, Cell]]] = {}
+    for suffixes, renamed in ((PESTO_EXPERIMENTS, PESTO), ((ATILING,), FULL_ALGEBRAIC)):
+        for p in load_panels(config, args, suffixes):
+            for (b, v), cell in p.cells.items():
+                if v == PESTO or renamed == PESTO:  # Pluto is the same in both
+                    versions = found.setdefault((p.suite, b), {})
+                    versions.setdefault(renamed if v == PESTO else v, {})[threads_of(p.size)] = cell
+    out = []
+    for (suite, bench), versions in found.items():
+        cells = {v: dict(sorted(versions[v].items())) for v in LINES
+                 if any(c.status != MISSING for c in versions.get(v, {}).values())
+                 and (v in (PESTO, FULL_ALGEBRAIC) or not args.schedule or v in args.schedule)}
+        if not cells:
+            continue
+        if (suite, bench) not in reference:
+            warn(f"scaling: {bench} left out, no time of the sequential code")
+            continue
+        out.append(Scaling(suite, bench, reference[suite, bench], cells))
+        missing = [f"{v} t{n}" for v, line in cells.items() for n, c in line.items() if c.status == MISSING]
+        if missing:
+            warn(f"scaling: {bench} not measured: " + ", ".join(missing))
     return out
 
 
@@ -906,9 +978,64 @@ class Figures:
                       [[p.suite, p.size, b, h.time, f.time, ratios.get(b), h.status, f.status]
                        for b, (h, f) in cells.items()])
 
+    def scaling(self) -> None:
+        """Speedup over the original sequential code against the number of threads."""
+        # pylint: disable=import-outside-toplevel
+        from matplotlib.lines import Line2D
+
+        found = scalings(*scaling_source(self.config, self.args))
+        if not found:
+            warn("scaling: no result")
+            return
+        cols = min(3, len(found))
+        lines = math.ceil(len(found) / cols)
+        fig, axes = self.subplots(lines, 0.55 + 1.75 * lines, cols=cols)
+        flat, rows, statuses = list(axes.flat), [], set()
+        for ax in flat[len(found):]:
+            ax.set_axis_off()
+        for ax, s in zip(flat, found):
+            threads = sorted({n for line in s.cells.values() for n in line})
+            ax.set_xscale("log", base=2)
+            ax.set_yscale("log", base=2)
+            ax.plot(threads, threads, color=MUTED, lw=0.8, ls=(0, (1, 2)), zorder=1)
+            for v, line in s.cells.items():
+                color, style, marker = LINES[v]
+                ys = [s.speedup(v, n) for n in line]
+                ax.plot(list(line), [math.nan if y is None else y for y in ys], color=color, ls=style,
+                        lw=1.2, marker=marker, ms=3, mew=0, zorder=4 if v == PESTO else 3)
+                for (n, c), y in zip(line.items(), ys):
+                    rows.append([s.suite, s.bench, v, n, c.status, c.time, c.stddev_pct, s.sequential, y,
+                                 y / n if y else None, res.tile_size(c.params)])
+                    if c.status in (TIMEOUT, FAILED):
+                        statuses.add(c.status)
+                        self.marker(ax, n, c.status, v)
+            ax.set_xticks(threads, [str(n) for n in threads])
+            ax.xaxis.set_minor_locator(self.plt.NullLocator())
+            ax.yaxis.set_major_formatter(lambda y, _: f"{y:g}")
+            ax.yaxis.set_minor_locator(self.plt.NullLocator())
+            ax.grid()
+            ax.set_title(f"{s.bench} ({SUITE_NAMES.get(s.suite, s.suite)})", loc="left", fontweight="bold")
+        fig.supxlabel("Threads", fontsize=7)
+        fig.supylabel("Speedup over the sequential code", fontsize=7)
+        handles = [
+            Line2D([], [], color=LINES[v][0], ls=LINES[v][1], marker=LINES[v][2], ms=3, mew=0, lw=1.2,
+                   label=label(v))
+            for v in LINES if any(v in s.cells for s in found)
+        ]
+        handles.append(Line2D([], [], color=MUTED, lw=0.8, ls=(0, (1, 2)), label="ideal"))
+        handles += [Line2D([], [], ls="", marker=MARKERS[x], ms=3.5, color=MUTED, label=x)
+                    for x in MARKERS if x in statuses]
+        fig.legend(handles=handles, loc="outside upper center", ncol=len(handles), frameon=False,
+                   handlelength=2.2, columnspacing=1.2, borderaxespad=0.2)
+        self.save(fig, "scaling", "all",
+                  ["suite", "bench", "version", "threads", "status", "time_s", "stddev_pct", "sequential_s",
+                   "speedup", "efficiency", "params"], rows)
+
 
 def label(version: str) -> str:
     """Legend text of a version."""
+    if version == FULL_ALGEBRAIC:
+        return "Pesto, full algebraic"
     return "Pesto" if version == PESTO else f"Pluto {version}"
 
 
@@ -921,6 +1048,7 @@ FIGURES = {
     "tuning-curve": Figures.tuning_curve,
     "tuning-bars": Figures.tuning_bars,
     "tuning-heatmap": Figures.tuning_heatmap,
+    "scaling": Figures.scaling,
 }
 
 
@@ -964,7 +1092,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 2
     panels = load_panels(config, args)
-    if not any(c.status != MISSING for p in panels for c in p.cells.values()):
+    if set(args.figure) != {"scaling"} and not any(c.status != MISSING for p in panels for c in p.cells.values()):
         print("No result found", file=sys.stderr)
         return 1
     figures = Figures(config, panels, args)

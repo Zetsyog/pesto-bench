@@ -300,5 +300,100 @@ class PlotsTest(unittest.TestCase):
         self.assertEqual(data["lu", "static"].status, plots.TIMEOUT)
 
 
+SCALING = """
+[defaults]
+results_dir = "{results}"
+
+[suite.pb]
+root = "/pb"
+pluto_schedules = ["static", "dynamic"]
+sizes.t1 = {{}}
+sizes.t4 = {{}}
+sizes.t16 = {{}}
+
+[experiment.pb-sequential]
+suite = "pb"
+tool = "pesto"
+benchmarks = ["la/syr2k", "la/gemm"]
+
+[experiment.pb-pesto-hybrid]
+suite = "pb"
+tool = "pesto"
+benchmarks = ["la/syr2k", "la/gemm"]
+
+[experiment.pb-pesto-atiling]
+suite = "pb"
+tool = "pesto"
+benchmarks = ["la/syr2k"]
+
+[experiment.pb-pluto]
+suite = "pb"
+tool = "pluto"
+benchmarks = ["la/syr2k", "la/gemm"]
+"""
+
+
+class ScalingTest(unittest.TestCase):
+    """The scaling figure: sizes are thread counts."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()  # pylint: disable=consider-using-with
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        config = self.dir / "c.toml"
+        config.write_text(SCALING.format(results=self.dir / "results"))
+        self.config = plots.article.load_config(config)
+
+    def write(self, size, exp, stem, time):
+        path = self.dir / "results" / "2026-12-31" / "pb" / size / exp / f"{stem}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        best = {"params": {}, "trimmed_mean": time} if time else None
+        schedule = stem.split("_")[1] if "_" in stem else None
+        path.write_text(json.dumps({
+            "options": {"pluto": {"enabled": schedule is not None}, "force_omp_schedule": schedule},
+            "sweep": [{"params": {}, "time": time, "error": None if time else "Timeout expired"}],
+            "perf": [], "comparison": {"runs": []}, "best": best, "best_correct": best,
+        }))
+
+    def scalings(self, *argv):
+        args = plots.parse_args(["scaling", "--loadbalance-dir", str(self.dir / "lb"), *argv])
+        return plots.scalings(self.config, args)
+
+    def test_every_version_is_compared_with_the_sequential_code(self):
+        self.write("t1", "pb-sequential", "syr2k", 8.0)
+        self.write("t1", "pb-pesto-hybrid", "syr2k", 4.0)
+        self.write("t16", "pb-pesto-hybrid", "syr2k", 0.5)
+        self.write("t16", "pb-pesto-atiling", "syr2k", 0.25)
+        self.write("t16", "pb-pluto", "syr2k_static", 1.0)
+        self.write("t4", "pb-pluto", "syr2k_static", None)
+        with contextlib.redirect_stderr(io.StringIO()):
+            (s,) = self.scalings()
+        self.assertEqual(list(s.cells), ["pesto", plots.FULL_ALGEBRAIC, "static"])  # no dynamic result
+        self.assertEqual(list(s.cells["pesto"]), [1, 4, 16])  # by thread count, not by name
+        self.assertEqual([s.speedup("pesto", n) for n in (1, 4, 16)], [2.0, None, 16.0])
+        self.assertEqual(s.speedup(plots.FULL_ALGEBRAIC, 16), 32.0)
+        self.assertEqual(s.speedup("static", 16), 8.0)
+        self.assertEqual(s.cells["static"][4].status, plots.TIMEOUT)
+
+    def test_size_filter_keeps_the_reference(self):
+        self.write("t1", "pb-sequential", "syr2k", 8.0)
+        self.write("t16", "pb-pesto-hybrid", "syr2k", 0.5)
+        (s,) = self.scalings("-z", "t16")
+        self.assertEqual(s.speedup("pesto", 16), 16.0)
+
+    def test_no_speedup_without_the_sequential_time(self):
+        self.write("t16", "pb-pesto-hybrid", "gemm", 1.0)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.scalings(), [])
+        self.assertIn("gemm left out", err.getvalue())
+
+    def test_uses_the_scaling_config_with_the_article_one(self):
+        args = plots.parse_args(["scaling", "-z", "xl", "--results-dir", "/elsewhere"])
+        config, used = plots.scaling_source(plots.article.load_config(args.config), args)
+        self.assertEqual(config["defaults"]["results_dir"], "results/scaling")
+        self.assertEqual((used.size, used.results_dir), ([], None))
+        self.assertIs(plots.scaling_source(self.config, args)[1], args)
+
+
 if __name__ == "__main__":
     unittest.main()

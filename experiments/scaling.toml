@@ -1,0 +1,178 @@
+# Strong scaling: a few benchmarks at a fixed problem size, on 1 to 64 threads.
+# See doc/Reproduce.md, section "Scaling". Same format as article.toml (doc/Experiments.md).
+#
+# The "sizes" of this config are thread counts: size tP runs with env/scaling/tP.env.
+# The problem size never changes: EXTRALARGE for PolyBench, l (N = 2000) for NPDP.
+#
+# Each version is tuned again for each thread count, over a small grid around its best
+# 64-thread configurations, which are always in the grid.
+
+[defaults]
+env = "env/scaling/{size}.env"
+cflags = "-march=native -O3 -fopenmp"
+perf_nrun = 10
+perf_nmedianrun = 5
+extra_args = ["--top-n", "3"]
+sweep_timeout_ratio = 1.5
+sweep_timeout_min = 1.0
+sweep_order = "shuffle"
+results_dir = "results/scaling"
+failures_dir = "failure/scaling"
+pluto_vec_pragma = "#pragma GCC ivdep"
+
+# ---------------------------------------------------------------- suites
+
+[suite.polybench]
+root = "$POLYBENCH_DIR"
+bench_dir = "{root}/{path}"
+extra_sources = ["{root}/utilities/polybench.c"]
+include_dirs = ["{root}/utilities"]
+flags = "-lm -DPOLYBENCH_TIME -DEXTRALARGE_DATASET"
+pluto_schedules = ["static", "dynamic"]
+
+[suite.polybench.sizes]
+t1 = { timeout = 120 }
+t4 = { timeout = 60 }
+t16 = { timeout = 30 }
+t32 = { timeout = 30 }
+t64 = { timeout = 30 }
+
+[suite.polybench.bench.cholesky]
+flags = "-DREAD_FROM_INPUT_FILE={datasets}/cholesky_xl.bin"
+
+[suite.npdp]
+root = "$NPDP_DIR"
+bench_dir = "{root}/{path}"
+include_dirs = ["{root}/include"]
+dump_flags = "-DNPDP_DUMP"
+flags = "-lm -DNPDP_TIME -DNPDP_RSEED=42 -DNPDP_FLUSH_CACHE -DN={N}"
+pluto_schedules = ["static", "dynamic"]
+maxcut_params = { n = "{N}", l = "0" }
+
+[suite.npdp.sizes]
+t1 = { N = 2000, timeout = 120 }
+t4 = { N = 2000, timeout = 60 }
+t16 = { N = 2000, timeout = 30 }
+t32 = { N = 2000, timeout = 30 }
+t64 = { N = 2000, timeout = 30 }
+
+# ---------------------------------------------------------------- baseline
+
+# Original sequential code, on 1 thread only: the common reference of every speedup.
+[experiment.polybench-sequential]
+suite = "polybench"
+tool = "pesto"  # no Pluto step: compiles the source as it is
+source = "{bench}.c"
+timeout = 600
+schedules = { t4 = [], t16 = [], t32 = [], t64 = [] }
+benchmarks = [
+    "linear-algebra/blas/syr2k",
+    "linear-algebra/blas/gemm",
+    "stencils/jacobi-2d",
+    "linear-algebra/solvers/cholesky",
+]
+
+[experiment.npdp-sequential]
+suite = "npdp"
+tool = "pesto"
+source = "{bench}.c"
+timeout = 600
+schedules = { t4 = [], t16 = [], t32 = [], t64 = [] }
+benchmarks = ["nw", "counting"]
+
+# ---------------------------------------------------------------- Pesto
+
+# Algebraic tiling: DIV0 is the number of parallel tiles, so it must be a multiple of the
+# thread count. 64 and 128 are, for every count. The low counts also try fewer, larger tiles.
+[experiment.polybench-pesto-hybrid]
+suite = "polybench"
+tool = "pesto"
+source = "{bench}.hybrid.c"
+benchmarks = ["linear-algebra/blas/syr2k", "linear-algebra/blas/gemm"]
+params.DIV0 = { t1 = "{16,64,128}", t4 = "{16,64,128}", t16 = "{16,64,128}", t32 = "{32,64,128}", t64 = "{64,128}" }
+
+[experiment.polybench-pesto-hybrid.bench.syr2k]
+params = { DIV1 = "{64,512}", DIV2 = "{16,32}" }
+
+[experiment.polybench-pesto-hybrid.bench.gemm]
+params = { DIV1 = "{64,256}", DIV2 = "{8,128}" }
+
+# DIV1 and DIV2 divide the enclosing tile: 32 makes up for a smaller DIV0
+[experiment.polybench-pesto-atiling]
+suite = "polybench"
+tool = "pesto"
+source = "{bench}.pesto.c"
+benchmarks = ["linear-algebra/blas/syr2k"]
+params.DIV0 = { t1 = "{16,64,128}", t4 = "{16,64,128}", t16 = "{16,64,128}", t32 = "{32,64,128}", t64 = "{64,128}" }
+params.DIV1 = "{8,32}"
+params.DIV2 = "{64,128}"
+
+# Trapezoidal tiling: DIV0 is the height of a band, DIV1 the number of parallel tiles in it
+[experiment.polybench-pesto-tpz]
+suite = "polybench"
+tool = "pesto"
+source = "{bench}.tpz.c"
+gen_maxcut = true
+benchmarks = ["stencils/jacobi-2d", "linear-algebra/solvers/cholesky"]
+params.DIV0 = "{8,16}"  # first, to keep the order of the parameters; set per benchmark
+params.DIV1 = { t1 = "{16,64,128}", t4 = "{16,64,128}", t16 = "{16,64,128}", t32 = "{32,64,128}", t64 = "{64,128}" }
+
+[experiment.polybench-pesto-tpz.bench.jacobi-2d]
+params = { DIV0 = "{16,32}", DIV2 = "{32,128}" }
+
+[experiment.polybench-pesto-tpz.bench.cholesky]
+params = { DIV0 = "{8,16}", DIV2 = "{8,16}" }
+
+[experiment.npdp-pesto]
+suite = "npdp"
+tool = "pesto"
+source = "{bench}.pesto.c"
+gen_maxcut = true
+benchmarks = ["nw", "counting"]
+params.DIV0 = "{8,16}"  # first, to keep the order of the parameters; set per benchmark
+params.DIV1 = { t1 = "{16,64,128}", t4 = "{16,64,128}", t16 = "{16,64,128}", t32 = "{32,64,128}", t64 = "{64,128}" }
+
+[experiment.npdp-pesto.bench.nw]
+params = { DIV0 = "{8,32}", DIV2 = "{64,512}" }
+
+[experiment.npdp-pesto.bench.counting]
+params = { DIV0 = "{4,16}", DIV2 = "{256,1024}" }
+
+# ---------------------------------------------------------------- Pluto
+
+# Tile sizes: the best ones of static and dynamic, and larger ones for the low counts
+[experiment.polybench-pluto]
+suite = "polybench"
+tool = "pluto"
+pluto_flags = "--tile --parallel --nounroll --prevector"
+benchmarks = [
+    "linear-algebra/blas/syr2k",
+    "linear-algebra/blas/gemm",
+    "stencils/jacobi-2d",
+    "linear-algebra/solvers/cholesky",
+]
+
+[experiment.polybench-pluto.bench.syr2k]
+params = { T0 = "{16,32,64}", T1 = "{4,64}", T2 = "{16,32}" }
+
+[experiment.polybench-pluto.bench.gemm]
+params = { T0 = "{16,32,64}", T1 = "{64,128}", T2 = "{32,64}" }
+
+[experiment.polybench-pluto.bench.jacobi-2d]
+pluto_flags_extra = "--diamond-tile"
+params = { T0 = "{8,16,64}", T1 = "{8,64}", T2 = "{16,128}" }
+
+[experiment.polybench-pluto.bench.cholesky]
+params = { T0 = "{8,16,32}", T1 = "{16,32}", T2 = "{2,4}" }
+
+[experiment.npdp-pluto]
+suite = "npdp"
+tool = "pluto"
+pluto_flags = "--tile --parallel --diamond-tile --nounroll --prevector"
+benchmarks = ["nw", "counting"]
+
+[experiment.npdp-pluto.bench.nw]
+params = { T0 = "{2,4,32}", T1 = "{4,8,32}", T2 = "{8,64}" }
+
+[experiment.npdp-pluto.bench.counting]
+params = { T0 = "{2,16,32}", T1 = "{128,512}", T2 = "{2,16}" }

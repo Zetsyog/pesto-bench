@@ -175,6 +175,7 @@ scripts/article/plots.py tuning-curve --pluto-min-tile 8 -o export/min-tile-8
 | `tuning-curve` | share of the sweep's configurations at most X% slower than the best one, median over the benchmarks. One column per tiling and suite; `all` pools the sizes, `small` and `large` have the smallest and the largest size of each suite |
 | `tuning-bars` | the same share at 10%, for each benchmark |
 | `tuning-heatmap` | time over the first two tile parameters (best value of the others) |
+| `scaling` | speedup over the original sequential code against the number of threads, one panel per benchmark, from [another config](Reproduce.md#9-scaling) |
 
 "Pesto" is `polybench-pesto-hybrid` or `polybench-pesto-tpz`, whichever has the benchmark,
 and `npdp-pesto` (`PESTO_EXPERIMENTS` in the script); the ablations (`-atiling`,

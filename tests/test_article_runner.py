@@ -48,6 +48,37 @@ def params(argv):
     return {argv[i + 1]: argv[i + 2] for i, a in enumerate(argv) if a == "--param"}
 
 
+class ScalingConfigTest(unittest.TestCase):
+    """experiments/scaling.toml: the sizes are thread counts."""
+
+    THREADS = (1, 4, 16, 32, 64)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.runs = expand(run_mod.load_config(run_mod.ROOT / "experiments" / "scaling.toml"))
+
+    def test_env_file_has_the_thread_count_of_the_size(self):
+        self.assertEqual({r.size for r in self.runs}, {f"t{p}" for p in self.THREADS})
+        for r in self.runs:
+            env = Path(r.argv[r.argv.index("--env") + 1]).read_text(encoding="utf-8")
+            self.assertIn(f"OMP_NUM_THREADS={r.size[1:]}\n", env)
+
+    def test_sequential_baseline_runs_once_without_parameters(self):
+        seq = [r for r in self.runs if r.experiment.endswith("-sequential")]
+        self.assertEqual(len(seq), len({r.bench for r in self.runs}))
+        for r in seq:
+            self.assertEqual((r.size, params(r.argv)), ("t1", {}))
+
+    def test_parallel_tiles_are_a_multiple_of_the_threads(self):
+        for r in self.runs:
+            if r.tool != "pesto" or r.experiment.endswith("-sequential"):
+                continue
+            tiles = "DIV0" if r.experiment.endswith(("-hybrid", "-atiling")) else "DIV1"
+            self.assertEqual(list(params(r.argv)), ["DIV0", "DIV1", "DIV2"])
+            for value in params(r.argv)[tiles].strip("{}").split(","):
+                self.assertEqual(int(value) % int(r.size[1:]), 0, r.name)
+
+
 class RealConfigTest(unittest.TestCase):
     """experiments/article.toml."""
 
