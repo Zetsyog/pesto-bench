@@ -29,7 +29,7 @@ class FTBuildContext(NamedTuple):
     commands: list[tuple[str, list[str]]] = []
 
 
-_OMP_LOOP_PRAGMA = re.compile(r"^\s*#\s*pragma\s+omp\b.*\bfor\b")
+_OMP_LOOP_PRAGMA = re.compile(r"^\s*#\s*pragma\s+omp\b.*?\bfor\b(?:\s+simd\b)?")
 
 
 def add_omp_schedule(line: str, schedule: str) -> str:
@@ -37,19 +37,18 @@ def add_omp_schedule(line: str, schedule: str) -> str:
 
     Only `#pragma omp ... for ...` lines without a schedule clause are changed
     (schedule is invalid on parallel, simd, atomic, barrier, ...). The clause is
-    appended at the end of the pragma, before a trailing line continuation.
+    appended at the end of the pragma. A pragma that continues on the next line can
+    be cut inside a clause, so there it goes right after the directive name.
     """
-    if not _OMP_LOOP_PRAGMA.match(line) or "schedule(" in line:
+    directive = _OMP_LOOP_PRAGMA.match(line)
+    if not directive or "schedule(" in line:
         return line
     newline = "\n" if line.endswith("\n") else ""
     body = line[: len(line) - len(newline)].rstrip()
-    continuation = body.endswith("\\")
-    if continuation:
-        body = body[:-1].rstrip()
-    body += f" schedule({schedule})"
-    if continuation:
-        body += " \\"
-    return body + newline
+    if body.endswith("\\"):
+        end = directive.end()
+        return f"{line[:end]} schedule({schedule}){line[end:]}"
+    return f"{body} schedule({schedule}){newline}"
 
 
 class FTTransformSourceBundle(NamedTuple):

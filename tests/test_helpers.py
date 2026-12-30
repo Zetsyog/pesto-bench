@@ -106,6 +106,17 @@ class OmpScheduleTest(unittest.TestCase):
             "#pragma omp parallel for schedule(static) \\\n",
         )
 
+    def test_clause_split_over_two_lines(self):
+        """clang-format breaks long pragmas inside a clause."""
+        self.assertEqual(
+            add_omp_schedule("#pragma omp parallel for firstprivate(a) private(  \\\n", "guided, 4"),
+            "#pragma omp parallel for schedule(guided, 4) firstprivate(a) private(  \\\n",
+        )
+        self.assertEqual(
+            add_omp_schedule("#pragma omp for simd private( \\\n", "static"),
+            "#pragma omp for simd schedule(static) private( \\\n",
+        )
+
 
 class InsertIncludesTest(unittest.TestCase):
     def test_existing_include_not_duplicated(self):
