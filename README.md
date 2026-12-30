@@ -44,6 +44,8 @@ NPDP_Bench commit) are at the top of `scripts/fetch_deps.sh`.
 | `scripts/sync_configs.sh` | syncs the handtuned NPDP/PolyBench configs from Pesto's tests (`pesto/test/regression/pipelines/handtuned/`); run by `fetch_deps.sh`. The `default-*` PolyBench configs are local-only |
 | `env/` | OpenMP environments for the runs (`OMP_NUM_THREADS`, `OMP_PLACES`, ...) |
 | `patches/` | patches applied to Pluto when it is built, and to PolyBench when it is fetched |
+| [doc/Reproduce.md](doc/Reproduce.md) | every command to reproduce the runs, tables and figures of the article, in order |
+| `experiments/scaling.toml`, `env/scaling/` | strong scaling experiment, 1 to 64 threads ([doc](doc/Reproduce.md#9-scaling)) |
 | `experiments/article.toml`, `scripts/article/run.py` | the article experiments: one config, one runner ([doc](doc/Experiments.md)) |
 | `scripts/article/loadbalance.py`, `tools/loadbalance/` | load-balance evaluation of the best configuration of each article run: instrumentation, LIKWID counters, report ([doc](doc/LoadBalance.md)) |
 | `scripts/article/overhead.py`, `tools/overhead/` | cost of the Trahrhe functions in the best Pesto configurations, and comparison of their dichotomy and exact forms ([doc](doc/Overhead.md)) |
