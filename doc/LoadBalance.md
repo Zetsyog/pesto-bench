@@ -8,6 +8,7 @@ OpenMP schedule (`static`, `dynamic`, `guided`) and Pesto.
 - [Which configuration](#which-configuration)
 - [Indicators](#indicators)
 - [Reading the results](#reading-the-results)
+- [Speedup without better balance](#speedup-without-better-balance)
 - [Outputs](#outputs)
 - [How the code is instrumented](#how-the-code-is-instrumented)
 - [Checks](#checks)
@@ -25,6 +26,7 @@ scripts/article/loadbalance.py run --skip-done     # everything; resumes a batch
 scripts/article/loadbalance.py report
 scripts/article/loadbalance.py report --format ods -o results/loadbalance/lb.generated.ods
 scripts/article/loadbalance.py report --view pivot -z xl --columns balance_volume,balance_time  # compare versions
+scripts/article/loadbalance.py report --view speedup -z xl  # causes of each speedup
 ```
 
 `-s -e -b -z --schedule` filter as in `run.py`, for the three subcommands.
@@ -41,7 +43,7 @@ scripts/article/loadbalance.py report --view pivot -z xl --columns balance_volum
 
 | `report` option | |
 |---|---|
-| `--view long\|pivot` | `long` (default): one row per run. `pivot`: compare the versions of each benchmark, see below |
+| `--view long\|pivot\|speedup` | `long` (default): one row per run. `pivot`: compare the versions of each benchmark, see below. `speedup`: split the speedup of Pesto into its causes, see [Speedup without better balance](#speedup-without-better-balance) |
 | `--columns` | indicators shown, default `balance_volume,balance_time,util64_time,team,busy,flops,worst_region,overhead`; also `best_time,util64_volume,regions,uncounted,total_points,mem_bw` |
 | `-f table\|markdown\|csv\|ods`, `-o FILE`, `--force` | output; ods: one sheet per suite and size |
 | `--date` | only this date directory; by default the latest result of each entry |
@@ -122,6 +124,160 @@ The full per-region and per-event data are in `summary.json` and the LIKWID CSV 
 - Pesto vs Pluto `dynamic`: mixes the two effects and supports no conclusion.
 - `volume` is exact and reproducible for `static` (for `dynamic`/`guided` the assignment changes
   between runs: median of 3); `time` and LIKWID capture locality, NUMA and frequency effects.
+
+## Speedup without better balance
+
+Algebraic tiling is meant to be faster because it balances the load. Some benchmarks are faster
+with an equal or worse balance. This section separates the causes, gives what is known, and lists
+the runs that remain to be done.
+
+### Splitting a speedup
+
+`report --view speedup` compares every Pesto version with every Pluto schedule. From the `time`
+variant, it splits the speedup into three factors:
+
+```text
+instrumented speedup = busy x balance x outside
+
+busy     Pluto / Pesto time spent working, summed over the threads
+balance  Pluto / Pesto time of the busiest thread of each region, for the same total work
+outside  Pluto / Pesto share of the time outside the work of the parallel regions
+```
+
+Above 1, a factor is in favor of Pesto. A gain that comes from `balance` supports the claim. A gain
+that comes from `busy` means that the code itself is cheaper to run.
+
+`article` is the speedup of the article sweeps. Two notes warn about the measurement:
+
+- `not comparable with the article`: the instrumented run takes less than 0.8 or more than 1.25
+  times the article time. Its balance may not be that of the run whose speedup is reported.
+- `LIKWID unreliable`: the run under LIKWID takes more than twice the time of the `time` variant, so
+  its counters do not describe the kernel. This affects most trapezoidal and NPDP codes of Pesto
+  (nw xl: up to 50 s instead of 1 s), maybe because the size of the team changes between regions.
+
+### What is known
+
+Load-balance results of 2026-12-28, against the Pluto schedule that is the fastest in the article:
+
+| benchmark | article | instrumented | busy | balance | outside |
+|---|---|---|---|---|---|
+| syr2k xl2 (dynamic) | 1.42 | 1.33 | 1.00 | 1.33 | 1.00 |
+| nw xl (dynamic) | 3.19 | 3.14 | 3.79 | 0.86 | 0.96 |
+| sw xl (dynamic) | 2.68 | 2.63 | 3.61 | 0.75 | 0.97 |
+| jacobi-2d xl (static) | 1.84 | 0.99 | 1.73 | 0.57 | 1.00 |
+| gesummv xl (guided) | 2.94 | 0.88 | 0.57 | 1.59 | 0.98 |
+
+| cause | benchmarks | evidence | status |
+|---|---|---|---|
+| Better balance | syr2k | The gain is in `balance`. On one thread (xl), Pesto and Pluto take the same time: 7.22 and 7.18 s | supported |
+| Cheaper work | jacobi-2d | On one thread, where balance plays no role, Pesto takes 10.9 s and Pluto 19.1 s: 1.74x, close to `busy` | supported |
+| Cheaper work | nw, sw | The gain is in `busy`. Pluto fuses the row scan and the column scan in one innermost loop and does not tile `k`. Pesto splits them and tiles `k` | mechanism to confirm |
+| Memory placement | gemver; maybe gesummv, atax, bicg | gemver xl: 1.47x in the article, 0.90x with interleaved memory | to confirm: the dates differ too |
+
+The one-thread times come from the scaling experiment, which was still running.
+
+Memory placement matters because PolyBench initializes its arrays on one thread, on a machine with
+two NUMA nodes. Complete sweeps with `numactl --interleave=all` (`results/numa`, 2026-12-30) change
+the three speedups that they cover, over the best Pluto schedule:
+
+| xl | article | interleaved |
+|---|---|---|
+| 2mm | 1.03 | 1.22 |
+| 3mm | 0.99 | 1.18 |
+| gemver | 1.47 | 0.90 |
+
+These runs are from 2026-12-30, those of the article from 2026-12-15 (Pluto) and 2026-12-25 (Pesto).
+The state of the machine may have changed as well: the same configuration of gesummv xl takes 3.9 ms
+in the article and 11.3 ms in the load-balance run. Each series is stable, so repeating a run in the
+same session does not reveal the problem.
+
+### Runs to do
+
+No sweep and no full rerun: `loadbalance.py run` rebuilds only the best configurations. The commands
+start from the root of the repository, on the machine of the sweeps, after `source sourceme`. They
+write to new directories. Set the date once, so that a batch that runs past midnight stays together:
+
+```bash
+D=$(date +%F)
+LB=./scripts/article/loadbalance.py
+MAIN=results/loadbalance/best-main.json   # hybrid, NPDP, and every Pluto run
+TPZ=results/loadbalance/best-tpz.json     # trapezoidal
+```
+
+**1. Memory placement** (about 25 minutes). Three passes with both tools and 64 threads: default
+memory, interleaved, then default again to detect a drift of the machine.
+
+```bash
+B="-b 2mm -b 3mm -b gemver -b gesummv -b atax -b bicg -b mvt -b gemm -b syr2k -b jacobi-2d -b fdtd-2d -b heat-3d"
+for pass in default1 interleave default2; do
+  N=""; [ $pass = interleave ] && N="numactl --interleave=all"
+  for m in $MAIN $TPZ; do
+    tsp-add $N $LB --out results/numa-lb/$pass --manifest $m \
+      run --variants time --nrun-time 10 -z xl $B --date $D
+  done
+done
+```
+
+| result | conclusion |
+|---|---|
+| default1 = default2, interleaved differs | memory placement is the cause |
+| default1 and default2 differ | the machine drifts: the two tools must be measured in the same session |
+| all three agree | placement does not matter for this benchmark |
+
+The tile sizes were tuned with default memory, so a small difference proves nothing. Compare the
+passes with each other, not with the article: the timers have a cost.
+
+**2. One thread** (about an hour). Balance plays no role, so what remains is the cost of the code.
+One thread also avoids the changing teams that may disturb LIKWID. NPDP uses size `l` to stay short.
+
+```bash
+sed 's#^env = .*#env = "env/scaling/t1.env"#' experiments/article.toml > /tmp/lb-t1.toml
+T1="$LB -c /tmp/lb-t1.toml --out results/lb-t1"
+R="run --variants time,likwid-kernel --groups CLOCK,L2,L3,TLB,MEM --nrun-time 3 --date $D"
+tsp-add $T1 --manifest $MAIN $R -z l -b nw -b sw -b triang
+tsp-add $T1 --manifest $MAIN $R -z xl -b jacobi-1d -b heat-3d
+tsp-add $T1 --manifest $TPZ $R -z xl -b jacobi-1d -b heat-3d
+```
+
+The cause is cheaper work if the speedup on one thread is close to `busy` on 64 threads. The groups
+then tell cache misses (`L2`, `L3`), page walks (`TLB`) and memory traffic (`MEM`) apart. The report
+notes these runs as not comparable with the article, which is expected on one thread. The tiles of
+Pesto do not change: `NTHREADS` only bounds the size of the teams.
+
+**3. Loop fission in nw and sw** (about 5 minutes). With `--nofuse`, Pluto splits the two scans as
+Pesto does, but still does not tile `k`.
+
+```bash
+sed 's/--parallel --diamond-tile --nounroll --prevector/& --nofuse/' experiments/article.toml > /tmp/lb-nofuse.toml
+tsp-add $LB -c /tmp/lb-nofuse.toml --out results/lb-nofuse --manifest $MAIN \
+  run --variants time -z xl -b nw -b sw --date $D
+```
+
+If `busy` drops from 3.6-3.8 to about 1, splitting the loop explains the gain. What remains comes from
+tiling `k` and from the order of the iterations. The tile sizes are those tuned for the fused code.
+
+**4. Code generator** (already queued). `polybench-pesto-rect` has the rectangular tiles of Pluto and
+the code generator of Pesto. Pluto / rect measures the code generator, rect / hybrid the tiling. It
+covers the benchmarks of the hybrid experiment, not the trapezoidal ones or NPDP.
+
+Then read each batch:
+
+```bash
+for pass in default1 interleave default2; do $LB --out results/numa-lb/$pass report --view speedup; done
+$LB --out results/lb-t1 report --view speedup
+$LB --out results/lb-nofuse report --view speedup
+```
+
+### Using the results
+
+1. Give each benchmark one main cause: balance, cheaper work, memory placement, or mixed.
+2. If interleaving does not change which tool wins, keep the numbers of the article and cite the test as a
+   control. If it does, rerun only that benchmark with interleaved memory, or state the limit.
+3. Credit algebraic tiling with the gains in `balance` only. Report the others as gains of the
+   generated code.
+
+A campaign on 32 threads (one socket) would also avoid the NUMA effects, but it needs new sweeps,
+takes weeks, and leaves half of the machine idle. It is not planned.
 
 ## Outputs
 

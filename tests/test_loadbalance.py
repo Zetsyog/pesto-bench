@@ -2,7 +2,9 @@
 loadbalance.h indicators, LIKWID CSV parsing and report."""
 
 import argparse
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -472,6 +474,82 @@ class ReportTest(unittest.TestCase):
             self.assertEqual(names[1:1 + len(columns)], [lb.METRICS[c][0] for c in columns])
             self.assertEqual("Color" in names, pivot)
             ET.fromstring(lb.ods.content_xml([sheet]))
+
+
+class SpeedupTest(unittest.TestCase):
+    """report --view speedup: speedup = busy x balance x outside."""
+
+    def summary(self, tool, schedule, busy, tmax, kernel, best, likwid=None):
+        s = {
+            "entry": {"suite": "pb", "size": "xl", "experiment": f"pb-{tool}", "bench": "nw", "schedule": schedule,
+                      "tool": tool, "params": {"T": 1}, "trimmed_mean": best},
+            "variants": {"time": {"overhead": kernel / best, "median": {
+                "time_total": busy, "time_max_sum": tmax, "kernel_time": kernel, "P": 4}}},
+        }
+        if likwid:
+            s["variants"]["likwid-kernel"] = {"groups": {"CLOCK": {"kernel_time": likwid}}}
+        return s
+
+    def rows(self, *summaries):
+        order = lb.results.Order({"suite": {"pb": {}}, "experiment": {}})
+        return lb.speedup_rows(list(summaries), order)
+
+    def test_factors_multiply_to_the_instrumented_speedup(self):
+        # Pluto: 4 threads busy 24 s in all, longest 8 s; Pesto: 8 s in all, longest 4 s
+        (row,) = self.rows(self.summary("pluto", "static", 24.0, 8.0, 10.0, 10.0),
+                           self.summary("pesto", None, 8.0, 4.0, 4.0, 4.0))
+        self.assertEqual((row.bench, row.pesto, row.pluto), ("nw", "pesto", "pluto static"))
+        self.assertAlmostEqual(row.article, 2.5)
+        self.assertAlmostEqual(row.instrumented, 2.5)
+        self.assertAlmostEqual(row.busy, 3.0)
+        self.assertAlmostEqual(row.balance, 2 / 3)  # worse balance, faster all the same
+        self.assertAlmostEqual(row.outside, 1.25)
+        self.assertAlmostEqual(row.busy * row.balance * row.outside, row.instrumented)
+        self.assertEqual(row.notes, "")
+
+    def test_one_row_per_pluto_schedule(self):
+        rows = self.rows(self.summary("pluto", "static", 24.0, 8.0, 10.0, 10.0),
+                         self.summary("pluto", "dynamic", 24.0, 8.0, 10.0, 10.0),
+                         self.summary("pesto", None, 8.0, 4.0, 4.0, 4.0))
+        self.assertEqual({r.pluto for r in rows}, {"pluto static", "pluto dynamic"})
+
+    def test_run_that_does_not_reproduce_the_article_time_is_flagged(self):
+        pluto = self.summary("pluto", "static", 24.0, 8.0, 10.0, 10.0)
+        for best in (2.0, 8.0):  # overhead 2 and 0.5
+            (row,) = self.rows(pluto, self.summary("pesto", None, 8.0, 4.0, 4.0, best))
+            self.assertEqual(row.notes, f"not comparable with the article: pesto x{4.0 / best:.2f}")
+
+    def test_slow_likwid_run_is_flagged(self):
+        (row,) = self.rows(self.summary("pluto", "static", 24.0, 8.0, 10.0, 10.0, likwid=15.0),
+                           self.summary("pesto", None, 8.0, 4.0, 4.0, 4.0, likwid=40.0))
+        self.assertEqual(row.notes, "LIKWID unreliable: pesto x10.0")
+
+    def test_missing_time_variant(self):
+        pesto = self.summary("pesto", None, 8.0, 4.0, 4.0, 4.0)
+        pesto["variants"] = {"time": {"error": "timeout"}}
+        (row,) = self.rows(self.summary("pluto", "static", 24.0, 8.0, 10.0, 10.0), pesto)
+        self.assertAlmostEqual(row.article, 2.5)
+        self.assertEqual((row.instrumented, row.busy, row.balance, row.outside), (None,) * 4)
+        self.assertEqual(row.notes, "no time variant: pesto")
+
+    def test_no_row_without_both_tools(self):
+        self.assertEqual(self.rows(self.summary("pesto", None, 8.0, 4.0, 4.0, 4.0)), [])
+
+    def test_report_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            for name, s in (("a", self.summary("pluto", "static", 24.0, 8.0, 10.0, 10.0)),
+                            ("b", self.summary("pesto", None, 8.0, 4.0, 4.0, 4.0))):
+                d = out / "2026-12-28" / "pb" / "xl" / name / "nw"
+                d.mkdir(parents=True)
+                (d / "summary.json").write_text(json.dumps(s), encoding="utf-8")
+            argv = ["--out", tmp, "report", "--view", "speedup"]
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                self.assertEqual(lb.main(argv + ["-f", "csv"]), 0)
+                self.assertEqual(lb.main(argv + ["-f", "ods", "-o", str(out / "s.ods")]), 0)
+            self.assertIn("pb,xl,nw,pesto,pluto static,2.50,2.50,3.00,0.67,1.25,", stdout.getvalue())
+            self.assertTrue((out / "s.ods").exists())
 
 
 if __name__ == "__main__":

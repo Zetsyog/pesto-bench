@@ -5,6 +5,7 @@
     scripts/article/loadbalance.py run [-b gemm -z xl2]       # instrument, build, measure
     scripts/article/loadbalance.py report [--format ods -o lb.generated.ods]
     scripts/article/loadbalance.py report --view pivot        # versions side by side
+    scripts/article/loadbalance.py report --view speedup      # where each speedup comes from
 
 `best` takes, for every run (suite, size, experiment, bench, Pluto schedule), the parameters
 of its best re-measured configuration (lowest trimmed mean of the perf phase among the
@@ -775,6 +776,113 @@ def pivot_sheets(comparisons: list[Comparison], columns: list[str]) -> list:
     return sheets
 
 
+# ---------------------------------------------------------------- speedup
+
+
+OVERHEAD_RANGE = (0.8, 1.25)  # instrumented / article time of a run that reproduces the article
+LIKWID_SLOWDOWN = 2.0  # LIKWID / instrumented time above which the counters are not those of the kernel
+
+
+@dataclass
+class Speedup:
+    """Speedup of a Pesto version over a Pluto one: instrumented = busy x balance x outside."""
+
+    suite: str
+    size: str
+    bench: str
+    pesto: str
+    pluto: str
+    article: Optional[float]
+    instrumented: Optional[float] = None
+    busy: Optional[float] = None
+    balance: Optional[float] = None
+    outside: Optional[float] = None
+    notes: str = ""
+
+
+SPEEDUP_COLUMNS = {
+    "article": "Pluto / Pesto best time of the article sweeps, without instrumentation.",
+    "instrumented": "Pluto / Pesto kernel time of the time variant. Equal to busy x balance x outside.",
+    "busy": "Pluto / Pesto time spent working, summed over the threads. Above 1, the code of Pesto is cheaper to "
+            "run (locality, vectorization, memory placement), whatever its balance.",
+    "balance": "Pluto / Pesto time of the busiest thread of each region, for the same total work. Above 1, Pesto is "
+               "better balanced (it also counts the cores that a region leaves idle).",
+    "outside": "Pluto / Pesto share of the time spent outside the work of the parallel regions (sequential code, "
+               "starting the threads, barriers).",
+}
+
+
+def _likwid_slowdown(s: dict, kernel_time: float) -> float:
+    groups = _get(s, "variants", "likwid-kernel", "groups") or {}
+    return max((g.get("kernel_time") or 0.0 for g in groups.values()), default=0.0) / kernel_time
+
+
+def speedup_of(pesto: dict, pluto: dict) -> Speedup:
+    """The speedup of one Pesto summary over one Pluto summary, and its factors."""
+    e = pesto["entry"]
+    versions = [(version_label(e["suite"], s["entry"]["experiment"], s["entry"]["schedule"]), s)
+                for s in (pesto, pluto)]
+    best = [s["entry"].get("trimmed_mean") for _, s in versions]
+    out = Speedup(e["suite"], e["size"], e["bench"], versions[0][0], versions[1][0],
+                  best[1] / best[0] if all(best) else None)
+    times = [_get(s, "variants", "time", "median") or {} for _, s in versions]
+    fields = ("kernel_time", "time_total", "time_max_sum")
+    missing = [v for (v, _), t in zip(versions, times) if not all(t.get(f) for f in fields)]
+    if missing:
+        out.notes = f"no time variant: {', '.join(missing)}"
+        return out
+    out.instrumented, out.busy, longest = (times[1][f] / times[0][f] for f in fields)
+    out.balance = longest / out.busy
+    out.outside = out.instrumented / longest
+    changed, slow = [], []
+    for (version, s), t in zip(versions, times):
+        overhead = _get(s, "variants", "time", "overhead")
+        if overhead and not OVERHEAD_RANGE[0] <= overhead <= OVERHEAD_RANGE[1]:
+            changed.append(f"{version} x{overhead:.2f}")
+        slowdown = _likwid_slowdown(s, t["kernel_time"])
+        if slowdown > LIKWID_SLOWDOWN:
+            slow.append(f"{version} x{slowdown:.1f}")
+    notes = [("not comparable with the article", changed), ("LIKWID unreliable", slow)]
+    out.notes = "; ".join(f"{text}: {', '.join(vs)}" for text, vs in notes if vs)
+    return out
+
+
+def speedup_rows(summaries: list[dict], order) -> list[Speedup]:
+    """Every Pesto version against every Pluto schedule of the same benchmark, in config order."""
+    def key(s: dict) -> tuple:
+        e = s["entry"]
+        return order.entry((e["suite"], e["size"], e["experiment"], e["bench"], e["schedule"]))
+
+    groups: dict[tuple, dict[str, list[dict]]] = {}
+    for s in sorted(summaries, key=lambda s: (*key(s)[:2], key(s)[3], key(s)[2], key(s)[4])):
+        e = s["entry"]
+        groups.setdefault((e["suite"], e["size"], e["bench"]), {}).setdefault(e["tool"], []).append(s)
+    return [speedup_of(pesto, pluto) for g in groups.values()
+            for pesto in g.get("pesto", []) for pluto in g.get("pluto", [])]
+
+
+def report_speedup(rows: list[Speedup], args: argparse.Namespace) -> int:
+    """Print or write the speedup view."""
+    header = ["suite", "size", "bench", "pesto", "pluto", *SPEEDUP_COLUMNS, "notes"]
+    if args.format == "ods":
+        explained = [[ods.Cell(t, style="header") for t in ("Column", "Meaning")]]
+        explained += [[ods.Cell(t, style="wrap") for t in item] for item in SPEEDUP_COLUMNS.items()]
+        ods.write_ods(args.output, [
+            ods.Sheet("Speedup", [[ods.Cell(h, style="header") for h in header]]
+                      + [[ods.Cell(getattr(r, h) or None) for h in header] for r in rows]),
+            ods.Sheet("Metrics", explained, widths=[4.0, 20.0]),
+        ])
+        print(f"{args.output}: {len(rows)} rows")
+        return 0
+
+    def text(value: Any) -> str:
+        return "" if value is None else value if isinstance(value, str) else f"{value:.2f}"
+
+    print(results.render([results.Table("", header, [[text(getattr(r, h)) for h in header] for r in rows])],
+                         args.format))
+    return 0
+
+
 def cmd_report(args: argparse.Namespace, config: dict) -> int:
     """Print or write the indicators."""
     pivot = args.view == "pivot"
@@ -787,11 +895,6 @@ def cmd_report(args: argparse.Namespace, config: dict) -> int:
     if not summaries:
         print("No result found.", file=sys.stderr)
         return 2
-    order = results.Order(config)
-    rows = report_rows(summaries, columns, order)
-    comparisons = compare_versions(summaries, columns, order) if pivot else []
-    header = ["suite", "size", "bench", "experiment", "schedule", "params", "best time"] + \
-        [METRICS[c][0] for c in columns] + ["notes"]
     if args.format == "ods":
         if args.output is None:
             print("error: --format ods needs -o FILE", file=sys.stderr)
@@ -799,6 +902,14 @@ def cmd_report(args: argparse.Namespace, config: dict) -> int:
         if args.output.exists() and not args.force:
             print(f"error: {args.output} exists (--force to overwrite)", file=sys.stderr)
             return 2
+    order = results.Order(config)
+    if args.view == "speedup":
+        return report_speedup(speedup_rows(summaries, order), args)
+    rows = report_rows(summaries, columns, order)
+    comparisons = compare_versions(summaries, columns, order) if pivot else []
+    header = ["suite", "size", "bench", "experiment", "schedule", "params", "best time"] + \
+        [METRICS[c][0] for c in columns] + ["notes"]
+    if args.format == "ods":
         if pivot:
             ods.write_ods(args.output, pivot_sheets(comparisons, columns) + [metrics_sheet(columns, pivot)])
             print(f"{args.output}: {sum(len(c.benches) for c in comparisons)} rows")
@@ -869,9 +980,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--columns", type=lambda s: s.split(","), default=None,
                    help=f"default {','.join(DEFAULT_COLUMNS)} (after best_time with --view pivot); "
                    f"known: {','.join(METRICS)}")
-    p.add_argument("--view", choices=("long", "pivot"), default="long",
+    p.add_argument("--view", choices=("long", "pivot", "speedup"), default="long",
                    help="long (default): one row per run; pivot: the versions of a benchmark (experiment, "
-                   "schedule) side by side, one table per indicator")
+                   "schedule) side by side, one table per indicator; speedup: Pesto over each Pluto schedule, split "
+                   "into cheaper work, better balance and time outside the regions (ignores --columns)")
     p.add_argument("-f", "--format", choices=("table", "markdown", "csv", "ods"), default="table")
     p.add_argument("-o", "--output", type=Path, default=None)
     p.add_argument("--force", action="store_true")
