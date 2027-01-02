@@ -2,7 +2,8 @@
 """Show the best results of the article experiments (scripts/article/run.py).
 
 Scans every date of results/article/<date>/<suite>/<size>/<experiment>/<bench>[_<schedule>].json,
-keeps one result per run (suite, size, experiment, bench, schedule) and prints a table:
+from ARTICLE_SINCE on, keeps one result per run (suite, size, experiment, bench, schedule) and
+prints a table:
 
     scripts/article/results.py                          # best correct result of every run
     scripts/article/results.py --pick latest -s npdp    # most recent result instead
@@ -744,7 +745,7 @@ def check_output(path: Optional[Path], force: bool) -> Optional[str]:
 def parse_args(argv: list[str]) -> argparse.Namespace:
     """Command line."""
     ap = argparse.ArgumentParser(
-        description="Show the best results of the article experiments, over every date.",
+        description="Show the best results of the article experiments, over every date since --since.",
     )
     ap.add_argument("-c", "--config", type=Path, default=article.DEFAULT_CONFIG)
     ap.add_argument("--results-dir", type=Path,
@@ -757,7 +758,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("-z", "--size", action="append", default=[])
     ap.add_argument("--schedule", action="append", default=[], help='e.g. "guided, 4"')
     ap.add_argument("--date", action="append", default=[], help="only this date directory")
-    ap.add_argument("--since", help="only date directories >= SINCE")
+    ap.add_argument("--since", help="only date directories >= SINCE (default: "
+                    f"{ARTICLE_SINCE}, or no limit with --date or --until; '' for no limit)")
     ap.add_argument("--until", help="only date directories <= UNTIL")
     ap.add_argument("-p", "--pick", choices=POLICIES, default="best",
                     help="result kept per run when there are several: fastest (best, default), "
@@ -780,7 +782,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("--force", action="store_true", help="overwrite the --output file")
     ap.add_argument("--noise", type=float, default=5.0, metavar="PCT",
                     help="mark results whose stddev is above PCT%% (default 5)")
-    return ap.parse_args(argv)
+    args = ap.parse_args(argv)
+    if args.since is None and not args.date and not args.until:
+        args.since = ARTICLE_SINCE
+    return args
 
 
 def write_ods_output(entries: list[Entry], config: dict, order: Order, args: argparse.Namespace) -> int:
@@ -820,7 +825,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 1
     results = [r for r in scan(root, config) if selected(r, args)]
     if not results:
-        print(f"No result found in {root}", file=sys.stderr)
+        since = f" since {args.since}" if args.since else ""
+        print(f"No result found in {root}{since}", file=sys.stderr)
         return 1
 
     order = Order(config)

@@ -75,7 +75,7 @@ repository root.
 
 ## Results
 
-`scripts/article/results.py` reads the JSON results of every date and prints one table per
+`scripts/article/results.py` reads the JSON results of every date since 2026-12-14 and prints one table per
 suite: one row per size and benchmark, one column per experiment (and per schedule for
 Pluto), with the trimmed mean of the **best correct** configuration, and the speedup of
 each Pesto experiment over the best Pluto result of the row.
@@ -88,7 +88,7 @@ scripts/article/results.py --view long --params    # one line per run, with its 
 scripts/article/results.py --format csv > best.csv # for the spreadsheet
 scripts/article/results.py --format ods -o results/article/data_article.generated.ods
 # the numbers of the figures (see Figures)
-scripts/article/results.py --since 2026-12-14 --format ods -o data_article.best.generated.ods --force
+scripts/article/results.py --format ods -o data_article.best.generated.ods --force
 ```
 
 `--format ods -o FILE` writes a spreadsheet, one sheet per suite and size, laid out like the
@@ -128,7 +128,9 @@ The results of a benchmark that is no longer in the `benchmarks` of its experime
 
 Interrupted runs count, as their partial results, unless `--complete-only`. `--date`,
 `--since` and `--until` restrict the date directories, and `-s -e -b -z --schedule` filter
-as in `run.py`.
+as in `run.py`. By default, only the results from 2026-12-14 on are read, as in the figures: older
+runs used older Pesto sources. This limit does not apply with `--date` or `--until`, and
+`--since ''` removes it.
 
 A run without a correct result shows why instead of a time: `no correct result`,
 `all timed out (5 s)` (every sweep configuration hit the timeout), `baseline error`,
@@ -188,7 +190,7 @@ scripts/article/plots.py tuning-curve --pluto-min-tile 8 -o export/min-tile-8
 | `tuning-heatmap` | time over the first two tile parameters (best value of the others) |
 | `overhead` | share of the kernel time spent in the Trahrhe functions, from [overhead.py](Overhead.md): mean of the threads, and the thread that spends the most in them |
 | `maxcut` | the two implementations of `max_cut_volume()`, from [maxcut_eval.py](Maxcut.md): kernel time of the Trahrhe header / that of `gen_maxcut.py` (the line spans the quartiles of the runs), and the share of the kernel time spent in the function. One file per size |
-| `maxcut-pluto` | time of the fastest Pluto schedule / kernel time with each `max_cut_volume()`, above 1 when Pesto is faster. Pluto's times come from the sweeps and Pesto's from `maxcut_eval.py`, another session: the black tick is Pesto in the sweeps, and its distance to the `gen_maxcut.py` bar is the drift between both. One file per size |
+| `maxcut-pluto` | time of the fastest Pluto schedule / kernel time with each `max_cut_volume()`, above 1 when Pesto is faster. Pluto's times come from the article runs and Pesto's from `maxcut_eval.py`, another session: the black tick is Pesto in the article runs, and its distance to the `gen_maxcut.py` bar is the drift between both. One file per size |
 | `scaling` | speedup over the original sequential code against the number of threads, one panel per benchmark, from [another config](Reproduce.md#9-scaling) |
 
 "Pesto", or "Pesto, volume-guided", is the fastest of the Pesto experiments that have the benchmark (hybrid, full

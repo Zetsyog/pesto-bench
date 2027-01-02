@@ -219,7 +219,7 @@ To draw the figures from the recorded results instead of new ones, copy the reco
 
 ```bash
 ./scripts/article/plots.py all
-./scripts/article/results.py --since 2026-12-14
+./scripts/article/results.py
 ```
 
 ## 8. Supporting measurements

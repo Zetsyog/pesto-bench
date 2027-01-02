@@ -69,6 +69,9 @@ class ResultsTest(unittest.TestCase):  # pylint: disable=too-many-public-methods
         self.config = self.dir / "c.toml"
         self.config.write_text(CONFIG.format(results=self.results))
         self.mtime = 1_000_000
+        since = unittest.mock.patch.object(res, "ARTICLE_SINCE", "2026-01-01")  # dates of the tests
+        since.start()
+        self.addCleanup(since.stop)
 
     def tearDown(self):
         self._dir.cleanup()
@@ -193,6 +196,21 @@ class ResultsTest(unittest.TestCase):  # pylint: disable=too-many-public-methods
         self.assertEqual(row["time"], "2.000000")
         (row,) = self.long("--date", "2026-01-03", "--date", "2026-01-01")
         self.assertEqual(row["time"], "2.000000")
+
+    def test_default_since(self):
+        self.write("2026-01-01", "pb-pesto", "gemm", time=1.0)
+        self.write("2026-01-03", "pb-pesto", "gemm", time=3.0)
+        with unittest.mock.patch.object(res, "ARTICLE_SINCE", "2026-01-02"):
+            for args, time in (
+                ((), "3.000000"),
+                (("--since", ""), "1.000000"),
+                (("--since", "2026-01-01"), "1.000000"),
+                (("--date", "2026-01-01"), "1.000000"),
+                (("--until", "2026-01-01"), "1.000000"),
+            ):
+                with self.subTest(args=args):
+                    (row,) = self.long(*args)
+                    self.assertEqual(row["time"], time)
 
     def test_bench_filter_accepts_path(self):
         self.three_dates()

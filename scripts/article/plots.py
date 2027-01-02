@@ -1164,7 +1164,7 @@ class Figures:
 
     def maxcut_pluto(self) -> None:
         """Speedup of both forms of max_cut_volume() over the best Pluto schedule, one file per size.
-        Pluto's times come from the sweeps: the tick is Pesto in the same sweeps."""
+        Pluto's times come from the article runs: the tick is Pesto in the same runs."""
         # pylint: disable=import-outside-toplevel
         from matplotlib.lines import Line2D
         from matplotlib.patches import Patch
@@ -1189,24 +1189,24 @@ class Figures:
             fig, axes = self.subplots(1, 2.3)
             ax = axes[0, 0]
             offsets, width = self.offsets(len(MAXCUT_FORMS))
-            speedup: dict[str, dict[str, float]] = {"sweep": {}, **{f: {} for f in MAXCUT_FORMS}}
+            speedup: dict[str, dict[str, float]] = {"article": {}, **{f: {} for f in MAXCUT_FORMS}}
             rows, statuses = [], []
             for b in benches:
                 pluto, pesto = p.cells[b, best[b]], p.cells[b, PESTO]
-                speedup["sweep"][b] = pluto.time / pesto.time if pesto.time else math.nan
+                speedup["article"][b] = pluto.time / pesto.time if pesto.time else math.nan
                 for form in MAXCUT_FORMS:
                     speedup[form][b] = pluto.time / data[b].times[form]
                 rows.append([p.suite, p.size, b, best[b], pluto.time, pesto.time, *data[b].times.values(),
                              *(speedup[k][b] for k in speedup), int(pluto.sequential), int(data[b].stale)])
             averaged = [b for b in benches if not p.cells[b, best[b]].sequential
-                        and not math.isnan(speedup["sweep"][b])]
+                        and not math.isnan(speedup["article"][b])]
             means = {k: geomean(v[b] for b in averaged) for k, v in speedup.items()}
             labels = benches + (["geomean"] if averaged else [])
             for i, b in enumerate(labels):
                 get = {k: v.get(b, means[k]) for k, v in speedup.items()}
                 for (form, (color, _)), dx in zip(MAXCUT_FORMS.items(), offsets):
                     ax.bar(i + dx, get[form] - 1, width * 0.88, bottom=1, color=color)
-                ax.plot([i - 0.42, i + 0.42], [get["sweep"]] * 2, color=INK, lw=1.1, zorder=4)
+                ax.plot([i - 0.42, i + 0.42], [get["article"]] * 2, color=INK, lw=1.1, zorder=4)
                 if b in best and p.cells[b, best[b]].sequential:
                     statuses.append(SEQUENTIAL)
                     self.above(ax, i, max(1, *(x for x in get.values() if not math.isnan(x))) * 1.2, best[b])
@@ -1223,14 +1223,14 @@ class Figures:
             if averaged:
                 ax.axvline(len(benches) - 0.5, color=MUTED, lw=0.6)
                 ax.set_title(f"geomean (n={len(averaged)}): gen_maxcut.py {means['script']:.2f}, "
-                             f"Trahrhe {means['trahrhe']:.2f}, sweep {means['sweep']:.2f}",
+                             f"Trahrhe {means['trahrhe']:.2f}, article runs {means['article']:.2f}",
                              loc="right", x=0.995, color=MUTED, fontsize=7)
             self.legend(fig, [], statuses,
                         [(Patch(color=color), text) for color, text in MAXCUT_FORMS.values()]
-                        + [(Line2D([], [], color=INK, lw=1.1), "Pesto in the sweep")])
+                        + [(Line2D([], [], color=INK, lw=1.1), "Pesto in the article runs")])
             self.save(fig, "maxcut-pluto", f"{p.group}-{p.size}",
-                      ["suite", "size", "bench", "pluto_schedule", "pluto_time_s", "sweep_time_s",
-                       "script_time_s", "trahrhe_time_s", "sweep_speedup", "script_speedup",
+                      ["suite", "size", "bench", "pluto_schedule", "pluto_time_s", "article_time_s",
+                       "script_time_s", "trahrhe_time_s", "article_speedup", "script_speedup",
                        "trahrhe_speedup", "pluto_not_parallelized", "other_configuration"], rows)
 
     def scaling(self) -> None:
