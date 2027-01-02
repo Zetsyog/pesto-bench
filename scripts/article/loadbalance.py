@@ -989,6 +989,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--force", action="store_true")
 
     args = ap.parse_args(argv)
+    args.out = args.out.absolute()  # LIKWID runs in the build directory and writes its CSV here
     if args.manifest is None:
         args.manifest = args.out / "best.json"
     if args.command == "run":

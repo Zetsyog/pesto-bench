@@ -376,6 +376,15 @@ class SkipDoneTest(unittest.TestCase):
             self.assertEqual(variants["time"]["thread_time"], [1.0, 2.0])
 
 
+class OutTest(unittest.TestCase):
+    """LIKWID writes its CSV from the build directory: --out must not depend on the current one."""
+
+    def test_relative_out_is_made_absolute(self):
+        args = lb.parse_args(["--out", "results/x", "run"])
+        self.assertEqual(args.out, Path.cwd() / "results" / "x")
+        self.assertEqual(args.manifest, Path.cwd() / "results" / "x" / "best.json")
+
+
 class LikwidCsvTest(unittest.TestCase):
     def test_parse_and_summarize(self):
         (reg,) = likwid_csv.parse(LIKWID_CSV).values()

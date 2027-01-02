@@ -232,12 +232,15 @@ One thread also avoids the changing teams that may disturb LIKWID. NPDP uses siz
 
 ```bash
 sed 's#^env = .*#env = "env/scaling/t1.env"#' experiments/article.toml > /tmp/lb-t1.toml
-T1="$LB -c /tmp/lb-t1.toml --out results/lb-t1"
+T1="$LB -c /tmp/lb-t1.toml --out $PWD/results/lb-t1"
 R="run --variants time,likwid-kernel --groups CLOCK,L2,L3,TLB,MEM --nrun-time 3 --date $D"
 tsp-add $T1 --manifest $MAIN $R -z l -b nw -b sw -b triang
 tsp-add $T1 --manifest $MAIN $R -z xl -b jacobi-1d -b heat-3d
 tsp-add $T1 --manifest $TPZ $R -z xl -b jacobi-1d -b heat-3d
 ```
+
+The LIKWID runs of 2026-12-30 failed: `loadbalance.py` did not accept a relative `--out` for them. Their
+times are valid. To measure only the missing counters, set `D=2026-12-30` and add `--skip-done` to `R`.
 
 The cause is cheaper work if the speedup on one thread is close to `busy` on 64 threads. The groups
 then tell cache misses (`L2`, `L3`), page walks (`TLB`) and memory traffic (`MEM`) apart. The report
